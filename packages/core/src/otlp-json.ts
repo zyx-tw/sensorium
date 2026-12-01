@@ -14,7 +14,7 @@ export interface OtlpAnyValue {
   boolValue?: boolean;
   intValue?: string | number;
   doubleValue?: number;
-  arrayValue?: { values: OtlpAnyValue[] };
+  arrayValue?: { values?: OtlpAnyValue[] };
   kvlistValue?: { values: OtlpKeyValue[] };
   bytesValue?: string;
 }
