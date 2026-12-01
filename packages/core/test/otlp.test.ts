@@ -258,6 +258,31 @@ describe("mapOtlpTracesToRows", () => {
   });
 });
 
+test("an empty array attribute (arrayValue without values, as protobuf decodes it) maps to []", () => {
+  const payload: OtlpTracesPayload = {
+    resourceSpans: [
+      {
+        scopeSpans: [
+          {
+            spans: [
+              {
+                traceId: "5b8efff798038103d269b633813fc60c",
+                spanId: "eee19b7ec3c1b174",
+                name: "agent_turn",
+                startTimeUnixNano: "1544712660000000000",
+                endTimeUnixNano: "1544712661000000000",
+                attributes: [{ key: "lk.tools", value: { arrayValue: {} } }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const [row] = mapOtlpTracesToRows("stanny", payload);
+  expect(row!.attributes["lk.tools"]).toEqual([]);
+});
+
 describe("mapOtlpMetricsToRows", () => {
   test("maps gauge, sum and histogram(sum) points", () => {
     const rows = mapOtlpMetricsToRows("ai-winlab", METRIC_PAYLOAD);

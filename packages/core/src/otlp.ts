@@ -56,7 +56,8 @@ function anyValueToJs(value: OtlpAnyValue | undefined): unknown {
   if (value.intValue !== undefined) return typeof value.intValue === "string" ? Number(value.intValue) : value.intValue;
   if (value.doubleValue !== undefined) return value.doubleValue;
   if (value.bytesValue !== undefined) return value.bytesValue;
-  if (value.arrayValue !== undefined) return value.arrayValue.values.map(anyValueToJs);
+  // protobuf decoding drops empty repeated fields, so an empty array arrives as arrayValue: {}.
+  if (value.arrayValue !== undefined) return (value.arrayValue.values ?? []).map(anyValueToJs);
   if (value.kvlistValue !== undefined) return keyValuesToObject(value.kvlistValue.values);
   return null;
 }
