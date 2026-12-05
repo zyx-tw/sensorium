@@ -168,17 +168,15 @@ const tip = (text: string) => `<span class="tip" aria-hidden="true">${escape(tex
  * - The corner tips close as Base UI's do: Escape or a press closes the open
  *   one until the pointer enters it again or focus leaves it, and a touch
  *   never opens one.
- * - The d key switches light and dark, kept in localStorage as next-themes
- *   keeps it on the other zyx.tw sites (key "theme").
  * - The text decodes in as PageDecode does: each row starts scrambled and
  *   resolves left to right at 50ms a character (a line within 600ms), rows
  *   25ms apart in document order, the top corners row 0 and the bottom ones
  *   row 15. Glyphs keep their cell, so nothing moves. A click or a key shows
  *   the page whole, and reduced motion skips it.
  */
-const SCRIPT = `(()=>{const d=document,h=d.documentElement;try{const t=localStorage.getItem("theme");if(t)h.classList.toggle("dark",t!=="light")}catch{}
+const SCRIPT = `(()=>{const d=document;
 for(const t of d.querySelectorAll(".tipped")){t.addEventListener("pointerenter",e=>t.classList.toggle("off",e.pointerType==="touch"));t.addEventListener("pointerdown",()=>t.classList.add("off"));t.addEventListener("focusout",()=>t.classList.remove("off"))}
-addEventListener("keydown",e=>{if(e.key==="Escape")for(const t of d.querySelectorAll(".tipped:hover,.tipped:focus-within"))t.classList.add("off");if(e.key==="d"&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.repeat){const dark=h.classList.toggle("dark");try{localStorage.setItem("theme",dark?"dark":"light")}catch{}}});
+addEventListener("keydown",e=>{if(e.key==="Escape")for(const t of d.querySelectorAll(".tipped:hover,.tipped:focus-within"))t.classList.add("off")});
 if(matchMedia("(prefers-reduced-motion: reduce)").matches)return;
 const G=Array.from("#$%&*+<=>@^~"),L=/[\\p{L}\\p{N}]/u,lines=[];let row=0;
 const add=(el,r)=>{const w=d.createTreeWalker(el,NodeFilter.SHOW_TEXT);for(let n=w.nextNode();n;n=w.nextNode()){if(!n.data.trim()||n.parentElement.closest(".tip"))continue;const c=Array.from(n.data);lines.push({n,t:n.data,c,k:c.map(x=>L.test(x)),delay:r*25,step:Math.min(50,600/c.length)})}};
@@ -215,14 +213,13 @@ function markdownBlock(b: Block): string {
     .join("\n\n");
 }
 
-// ui.zyx.tw's tokens (packages/ui/src/styles/globals.css): dark first on near
-// black, light on warm paper, 16/24 body, 24/32 title, 14/20 caption, square
+// ui.zyx.tw's tokens (registry/zyx/styles/globals.css): one light theme on
+// soft white, 16/24 body, 24/32 title, 14/20 caption, square
 // fills and 12px corners. Glyph frames follow its "Glyph frames" section.
 const STYLE = `
 @font-face{font-family:"Maple Mono NF CN";src:url(/fonts/MapleMonoNFCN-Regular.woff2) format("woff2");font-weight:400;font-display:swap}
 @font-face{font-family:"Maple Mono NF CN";src:url(/fonts/MapleMonoNFCN-SemiBold.woff2) format("woff2");font-weight:500 600;font-display:swap}
-:root{color-scheme:light;--background:oklch(0.97 0.005 85);--foreground:oklch(0.25 0 0);--muted:oklch(0.93 0.005 85);--muted-foreground:oklch(0.52 0 0);--border:oklch(0.89 0.005 85);--ring:oklch(0.25 0 0);--gutter:12px}
-.dark{color-scheme:dark;--background:oklch(0.17 0 0);--foreground:oklch(0.88 0 0);--muted:oklch(0.26 0 0);--muted-foreground:oklch(0.62 0 0);--border:oklch(1 0 0 / 10%);--ring:oklch(0.88 0 0)}
+:root{color-scheme:light;--background:oklch(0.993 0.001 90);--foreground:oklch(0.24 0.012 60);--muted:oklch(0.962 0.002 90);--muted-foreground:oklch(0.5 0.01 70);--border:oklch(0.24 0.012 60 / 12%);--ring:oklch(0.24 0.012 60);--gutter:12px}
 *{box-sizing:border-box;margin:0;padding:0}
 html{font-family:"Maple Mono NF CN",ui-monospace,SFMono-Regular,Menlo,monospace;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;scrollbar-gutter:stable}
 body{background:var(--background);color:var(--foreground);font-size:16px;line-height:24px}
@@ -288,7 +285,7 @@ a:focus-visible{outline:2px solid var(--ring)}
 
 function html(year: number): string {
   return `<!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

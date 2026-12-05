@@ -83,13 +83,20 @@ describe("landing page", () => {
     expect(res.headers.get("content-security-policy")).toContain(`'sha256-${hash}'`);
   });
 
-  test("the CSP hash matches the page's one <script> block, the tips, the theme key and the decode", async () => {
+  test("the CSP hash matches the page's one <script> block, the tips and the decode", async () => {
     const res = await get(on, "/");
     const scripts = [...(await res.text()).matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
     expect(scripts.length).toBe(1);
     const hash = new Bun.CryptoHasher("sha256").update(scripts[0]!).digest("base64");
     expect(res.headers.get("content-security-policy")).toContain(`script-src 'sha256-${hash}'`);
     expect(scripts[0]).toContain('e.key==="Escape"');
+  });
+
+  test("is light only, on ui.zyx.tw's soft white", async () => {
+    const page = await (await get(on, "/")).text();
+    expect(page).toContain('<html lang="en">');
+    expect(page).toContain("--background:oklch(0.993 0.001 90)");
+    expect(page).not.toContain(".dark{");
   });
 
   test("answers agents in Markdown, by Accept or at /index.md", async () => {
