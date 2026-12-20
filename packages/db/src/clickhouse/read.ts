@@ -392,13 +392,16 @@ export async function chListMetricNames(ch: ClickHouse, params: MetricWindowPara
     last_ms: number;
     last_value: number;
   }>(
-    `select s.metric_name as metric_name, argMax(s.kind, tuple(m.ts, m.series_id)) as kind, count() as n,
-            toUnixTimestamp64Milli(min(m.ts)) as first_ms, toUnixTimestamp64Milli(max(m.ts)) as last_ms,
-            argMax(m.value, tuple(m.ts, m.series_id)) as last_value
-       from metric_samples as m
+    // Per series first, along the sort key, then per metric: the join sees one row a series, not one a sample.
+    `select s.metric_name as metric_name, argMax(s.kind, tuple(m.last_ts, m.series_id)) as kind, sum(m.n) as n,
+            toUnixTimestamp64Milli(min(m.first_ts)) as first_ms, toUnixTimestamp64Milli(max(m.last_ts)) as last_ms,
+            argMax(m.last_value, tuple(m.last_ts, m.series_id)) as last_value
+       from (select series_id, count() as n, min(ts) as first_ts, max(ts) as last_ts, argMax(value, ts) as last_value
+               from metric_samples
+              where project = {project:String} and ts >= {since:DateTime64(3)} and ts <= {until:DateTime64(3)}
+              group by series_id) as m
        inner join (select id, any(metric_name) as metric_name, any(kind) as kind
                      from metric_series where project = {project:String} group by id) as s on s.id = m.series_id
-      where m.project = {project:String} and m.ts >= {since:DateTime64(3)} and m.ts <= {until:DateTime64(3)}
       group by s.metric_name
       order by s.metric_name asc`,
     { project: params.project, since: params.since, until: params.until ?? FAR_FUTURE },

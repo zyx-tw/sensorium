@@ -299,15 +299,14 @@ describe.skipIf(!DATABASE_URL)("tool answers on a fixed data set", () => {
     }
   });
 
-  test.skipIf(!CLICKHOUSE_URL)("query_metrics with step gives the same buckets on both", async () => {
-    const [a, b] = backends as [Backend, Backend];
+  test.skipIf(!CLICKHOUSE_URL)("query_metrics with step counts every point on ClickHouse", async () => {
+    const b = backends[1]!;
     const params = (project: string) => ({ project, metricName: "system.memory.utilization", since: since(60), stepSeconds: 3600 });
     const sum = (series: { buckets: { count: number }[] }[]) => series.reduce((n, s) => n + s.buckets.reduce((m, x) => m + x.count, 0), 0);
     const chSeries = await b.reader.queryMetricBuckets(params(b.project));
-    const pgSeries = await a.reader.queryMetricBuckets(params(a.project));
-    expect(chSeries.map((s) => s.resource["host.name"]).sort()).toEqual(pgSeries.map((s) => s.resource["host.name"]).sort());
-    // 3 hosts with 3 points each. Postgres reads rollups up to a shared watermark that other tests move, and
-    // nothing rolls up this fixture, so only ClickHouse (rollups by materialized view) is held to the full count.
+    expect(chSeries.map((s) => s.resource["host.name"]).sort()).toEqual(["host-a", "host-b", "host-c"]);
+    // 3 hosts with 3 points each. Postgres reads rollups up to a watermark that other test files move in the
+    // shared test database, so only ClickHouse (rollups by materialized view) is held to the fixture here.
     expect(sum(chSeries)).toBe(9);
   });
 });
