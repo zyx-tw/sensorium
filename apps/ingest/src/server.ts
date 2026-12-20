@@ -50,6 +50,8 @@ class BadRequest extends Error {
  * timeouts) is worth retrying.
  */
 export function isPermanentDbError(err: unknown): boolean {
+  // A ClickHouse error says so itself (ClickHouseError.permanent).
+  if ((err as { permanent?: unknown } | null)?.permanent === true) return true;
   const code = (err as { code?: unknown } | null)?.code;
   return typeof code === "string" && /^2[23][0-9A-Z]{3}$/.test(code);
 }

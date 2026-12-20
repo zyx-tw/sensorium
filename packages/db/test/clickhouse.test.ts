@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { LogRow, MetricPointRow, SpanRow } from "@sensorium/core";
 import { Pool } from "pg";
 import { backfillDay, backfillSeries, compareDays, SIGNALS } from "../src/clickhouse/backfill.js";
-import { ClickHouse } from "../src/clickhouse/client.js";
+import { ClickHouse, ClickHouseError } from "../src/clickhouse/client.js";
 import { runClickHouseMigrations, splitStatements } from "../src/clickhouse/migrate.js";
 import { insertMetricPoints } from "../src/metrics.js";
 import { runMigrations } from "../src/migrate.js";
@@ -19,6 +19,12 @@ describe("store config", () => {
     expect(() => storeConfigFromEnv({ SENSORIUM_WRITE: "both" })).toThrow("CLICKHOUSE_URL");
     expect(() => storeConfigFromEnv({ SENSORIUM_READ: "elastic" })).toThrow("SENSORIUM_READ");
     expect(storeConfigFromEnv({ SENSORIUM_WRITE: "both", CLICKHOUSE_URL: "http://x:8123/db" }).write).toBe("both");
+  });
+
+  test("a ClickHouse parse error is permanent, a server error is not", () => {
+    expect(new ClickHouseError(400, "Code: 27. DB::Exception: Cannot parse input").permanent).toBe(true);
+    expect(new ClickHouseError(500, "Code: 241. DB::Exception: Memory limit exceeded").permanent).toBe(false);
+    expect(new ClickHouseError(503, "no body").chCode).toBeNull();
   });
 
   test("splitStatements drops comments and splits at a semicolon that ends a line", () => {
@@ -133,6 +139,23 @@ describe.skipIf(!DATABASE_URL || !CLICKHOUSE_URL)("ClickHouse migrations, dual w
     expect(buckets.reduce((n, s) => n + s.buckets.reduce((m, b) => m + b.count, 0), 0)).toBe(40);
     const stats = await reader.storageStats();
     expect(stats.tables.find((t) => t.table === "spans")!.bytes).toBeGreaterThan(0);
+  });
+
+  test("a ClickHouse that accepts and never answers costs one timeout, not the export", async () => {
+    const hang = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
+    try {
+      const errors: string[] = [];
+      const slow = new ClickHouse(`http://u:p@127.0.0.1:${hang.port}/db`, { timeoutMs: 300 });
+      const writer = createWriter(pool, slow, "both", (signal) => errors.push(signal));
+      const t0 = Date.now();
+      expect(
+        await writer.insertLogs([{ project, ts: new Date(), severity: "INFO", body: "y", traceId: null, spanId: null, resource: {}, attributes: {} }]),
+      ).toBe(1);
+      expect(Date.now() - t0).toBeLessThan(3_000);
+      expect(errors).toEqual(["logs"]);
+    } finally {
+      void hang.stop(true);
+    }
   });
 
   test("a failed ClickHouse write in both mode does not fail the export", async () => {

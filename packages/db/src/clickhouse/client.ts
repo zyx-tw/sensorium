@@ -27,6 +27,29 @@ export function formatTime(d: Date): string {
   return d.toISOString().replace("T", " ").replace("Z", "");
 }
 
+/**
+ * ClickHouse exception codes that mean the rows themselves cannot be stored
+ * (a value that does not parse or fit its column): retrying cannot help.
+ */
+const BAD_DATA_CODES = new Set([6, 26, 27, 38, 41, 53, 69, 72, 117, 130, 131]);
+
+export class ClickHouseError extends Error {
+  /** The ClickHouse exception code, when the server sent one. */
+  readonly chCode: number | null;
+  /** True when the data is bad, not the server: ingest answers 400 instead of 503. */
+  readonly permanent: boolean;
+
+  constructor(
+    readonly status: number,
+    body: string,
+  ) {
+    super(`clickhouse ${status}: ${body.slice(0, 500).trim()}`);
+    const m = /Code: (\d+)\./.exec(body);
+    this.chCode = m ? Number(m[1]) : null;
+    this.permanent = status === 400 && this.chCode !== null && BAD_DATA_CODES.has(this.chCode);
+  }
+}
+
 export class ClickHouse {
   readonly database: string;
   private readonly base: string;
@@ -62,7 +85,7 @@ export class ClickHouse {
       signal: AbortSignal.timeout(this.timeoutMs),
     });
     const text = await res.text();
-    if (!res.ok) throw new Error(`clickhouse ${res.status}: ${text.slice(0, 500).trim()}`);
+    if (!res.ok) throw new ClickHouseError(res.status, text);
     return text;
   }
 

@@ -1,4 +1,4 @@
-import { clickhouseFromConfig, createWriter, getPool, storeConfigFromEnv } from "@sensorium/db";
+import { ClickHouse, createWriter, getPool, storeConfigFromEnv } from "@sensorium/db";
 import { parseMetricDrop } from "./metric-drop.js";
 import { createIngestApp, ingestOptionsFromEnv } from "./server.js";
 
@@ -9,7 +9,9 @@ const pool = getPool({ connectionTimeoutMillis: 5_000, query_timeout: 8_000 });
 const limits = ingestOptionsFromEnv();
 const store = storeConfigFromEnv();
 const app = createIngestApp(pool, {
-  writer: createWriter(pool, clickhouseFromConfig(store), store.write),
+  // Inside the exporter's own timeout, like the Postgres pool above: a ClickHouse that
+  // hangs must not hold every in-flight slot while the export waits.
+  writer: createWriter(pool, store.clickhouseUrl ? new ClickHouse(store.clickhouseUrl, { timeoutMs: 5_000 }) : null, store.write),
   landing: process.env.SENSORIUM_LANDING === "1",
   dropMetric: parseMetricDrop(process.env.SENSORIUM_METRIC_DROP),
   ...limits,
