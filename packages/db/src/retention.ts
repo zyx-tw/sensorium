@@ -199,11 +199,11 @@ export async function dropExpiredPartitions(
     if (keepAfter && utcDay(day, 1) > keepAfter) continue;
     // Dropping a partition locks its parent. If a long reader holds the partition (a
     // backfill to ClickHouse), waiting would queue every insert behind the drop, so
-    // give up after a few seconds; the next sweep tries again.
+    // give up after a second (an insert queued behind the drop waits that long); the next sweep tries again.
     const client = await pool.connect();
     try {
       await client.query("begin");
-      await client.query("set local lock_timeout = '5s'");
+      await client.query("set local lock_timeout = '1s'");
       await client.query(`drop table ${name}`);
       await client.query("commit");
       dropped.push(name);
