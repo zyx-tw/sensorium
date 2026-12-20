@@ -336,8 +336,10 @@ export async function chListTraces(
     who: [string | null, string | null, string | null, string | null] | null;
   }>(
     `with recent as (
-       -- The earliest inbound span stands for its trace. A tuple, so a null status is not skipped.
-       select trace_id, argMin(tuple(span_id, name, http_status_code, ${ROUTE}), start_ts) as rep, min(start_ts) as first_ts
+       -- The earliest inbound span stands for its trace; on a tie the root, then the lowest span id.
+       -- A tuple, so a null status is not skipped.
+       select trace_id, argMin(tuple(span_id, name, http_status_code, ${ROUTE}), tuple(start_ts, parent_span_id is not null, span_id)) as rep,
+              min(start_ts) as first_ts
          from spans final
         where project = {project:String} and start_ts >= {since:DateTime64(3)} and not ${OUTBOUND} and ${INBOUND}
         group by trace_id
@@ -390,9 +392,9 @@ export async function chListMetricNames(ch: ClickHouse, params: MetricWindowPara
     last_ms: number;
     last_value: number;
   }>(
-    `select s.metric_name as metric_name, argMax(s.kind, m.ts) as kind, count() as n,
+    `select s.metric_name as metric_name, argMax(s.kind, tuple(m.ts, m.series_id)) as kind, count() as n,
             toUnixTimestamp64Milli(min(m.ts)) as first_ms, toUnixTimestamp64Milli(max(m.ts)) as last_ms,
-            argMax(m.value, m.ts) as last_value
+            argMax(m.value, tuple(m.ts, m.series_id)) as last_value
        from metric_samples as m
        inner join (select id, any(metric_name) as metric_name, any(kind) as kind
                      from metric_series where project = {project:String} group by id) as s on s.id = m.series_id

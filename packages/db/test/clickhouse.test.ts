@@ -148,6 +148,8 @@ describe.skipIf(!DATABASE_URL || !CLICKHOUSE_URL)("ClickHouse migrations, dual w
     const { rows } = await pool.query<{ id: string }>("select id from metric_series where project = $1 and metric_name = 'cpu' limit 2", [project]);
     expect(rows.length).toBe(2);
     const table = partitionName(day, "metric_rollups");
+    // The day is shared with earlier runs of this test against the same database.
+    await pool.query(`delete from ${table}`);
     for (const [i, { id }] of rows.entries()) {
       for (const minutes of [0, 5, 10]) {
         await pool.query(`insert into ${table} (series_id, bucket, count, sum, min, max, last) values ($1, $2, $3, $4, $5, $6, $7)`, [
