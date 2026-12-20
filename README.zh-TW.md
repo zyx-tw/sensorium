@@ -89,7 +89,8 @@ sensorium.example.com {
 |------|------|
 | `list_projects` | 所有專案和最後活動時間 |
 | `query_logs`、`query_traces`、`list_traces` | 可篩選的 log、span 和完整 trace |
-| `error_summary` | 錯誤 log 和錯誤 span 的數量，以及最常出現的訊息 |
+| `error_summary` | 錯誤 log 和錯誤 span 的數量，以及最常出現的訊息和各自最早、最晚出現的時間 |
+| `service_health` | 每個服務與路由的請求數、錯誤數，以及精確的 p50、p95、p99 延遲 |
 | `top_sources` | 最常出現的用戶端、國家和路由 |
 | `query_metrics` | 依名稱查 metric 資料點，或用 `step` 取每個 series 的區間彙總 |
 | `search` | 在 log 和 span 裡做文字搜尋 |
@@ -147,7 +148,7 @@ flowchart LR
 - 接收 `application/json` 或 `application/x-protobuf` 的 OTLP/HTTP，未壓縮或 `Content-Encoding: gzip`。其他類型回 415。
 - 資料庫出錯回 503 加 `Retry-After`；同時超過 `SENSORIUM_INGEST_MAX_IN_FLIGHT`（32）筆回 429，exporter 會重送。只有永遠存不進去的內容才回 400。
 - 內容上限 `SENSORIUM_INGEST_MAX_BODY_BYTES`（64 MiB），gzip 解壓後也算；超過回 413。
-- histogram、exponential histogram、summary 資料點用指標名稱存 `sum`，另存 `<name>.count`（有送才存 `.min`、`.max`、`.quantile`）。不存分桶，百分位數只有 summary 的 quantile。
+- histogram、exponential histogram、summary 資料點用指標名稱存 `sum`，另存 `<name>.count`（有送才存 `.min`、`.max`、`.quantile`）。分桶存成 `<name>.bucket`：每個 `le` 上界的累計數量，最後一個是 `+Inf`。
 - log 的嚴重度：有 `severityNumber` 就存它的短名稱（`ERROR`、`WARN`…），沒有才存 `severityText`。沒有時間戳時改用 observed time，再沒有就用收到的時間。
 - 接收端還沒有速率限制，也沒有內容大小上限。
 - `search` 用的是 `ILIKE`，不是全文檢索。

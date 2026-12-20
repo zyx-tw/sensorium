@@ -1,4 +1,5 @@
 import {
+  type OtlpHistogramDataPoint,
   spanKindFromProto,
   statusCodeFromProto,
   type OtlpAnyValue,
@@ -163,7 +164,10 @@ export function mapOtlpTracesToRows(project: string, payload: OtlpTracesPayload,
  * summaries keep their sum under the metric's own name (kind "histogram", as before)
  * and add `<name>.count`, plus `<name>.min` and `<name>.max` when the point has them;
  * a summary also adds one `<name>.quantile` row per quantile, with the quantile in the
- * row's attributes. Buckets are not stored.
+ * row's attributes. Buckets become `<name>.bucket` rows (kind "sum"): the cumulative
+ * count of observations at or below the bound in the `le` attribute, ending with
+ * `le: "+Inf"`, as in Prometheus. An exponential histogram's buckets are turned into
+ * the same shape; its zero and negative buckets count below the first positive bound.
  */
 export function mapOtlpMetricsToRows(project: string, payload: OtlpMetricsPayload, receivedAt = new Date()): MetricPointRow[] {
   const rows: MetricPointRow[] = [];
@@ -194,6 +198,7 @@ export function mapOtlpMetricsToRows(project: string, payload: OtlpMetricsPayloa
           rows.push(row(`${metric.name}.count`, "sum", dp, toNumber(dp.count)));
           if (dp.min !== undefined) rows.push(row(`${metric.name}.min`, "gauge", dp, dp.min));
           if (dp.max !== undefined) rows.push(row(`${metric.name}.max`, "gauge", dp, dp.max));
+          for (const b of cumulativeBuckets(dp)) rows.push(row(`${metric.name}.bucket`, "sum", dp, b.count, { le: b.le }));
         }
         for (const dp of metric.summary?.dataPoints ?? []) {
           rows.push(row(metric.name, "histogram", dp, dp.sum ?? 0));
@@ -206,6 +211,36 @@ export function mapOtlpMetricsToRows(project: string, payload: OtlpMetricsPayloa
     }
   }
   return rows;
+}
+
+/**
+ * A histogram point's buckets as cumulative counts per upper bound, the last one "+Inf".
+ * Empty when the point carries no buckets.
+ */
+export function cumulativeBuckets(dp: OtlpHistogramDataPoint): { le: number | "+Inf"; count: number }[] {
+  const out: { le: number | "+Inf"; count: number }[] = [];
+  let total = 0;
+  if (dp.bucketCounts && dp.bucketCounts.length > 0) {
+    const bounds = dp.explicitBounds ?? [];
+    dp.bucketCounts.forEach((c, i) => {
+      total += toNumber(c);
+      out.push({ le: i < bounds.length ? bounds[i]! : "+Inf", count: total });
+    });
+    if (out.length > 0 && out[out.length - 1]!.le !== "+Inf") out.push({ le: "+Inf", count: total });
+    return out;
+  }
+  const positive = dp.positive?.bucketCounts ?? [];
+  if (dp.scale === undefined && positive.length === 0) return out;
+  for (const c of dp.negative?.bucketCounts ?? []) total += toNumber(c);
+  total += toNumber(dp.zeroCount);
+  const base = Math.pow(2, Math.pow(2, -(dp.scale ?? 0)));
+  const offset = dp.positive?.offset ?? 0;
+  positive.forEach((c, i) => {
+    total += toNumber(c);
+    out.push({ le: Math.pow(base, offset + i + 1), count: total });
+  });
+  out.push({ le: "+Inf", count: total });
+  return out;
 }
 
 function toNumber(value: string | number | undefined): number {
