@@ -43,7 +43,7 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 20
       # With CLICKHOUSE_URL set, the contract tests run every tool on both stores.
       clickhouse:
-        image: clickhouse/clickhouse-server:26.12
+        image: clickhouse/clickhouse-server:26.12.1.2964
         env:
           CLICKHOUSE_DB: sensorium_test
           CLICKHOUSE_USER: sensorium
