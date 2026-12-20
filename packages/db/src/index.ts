@@ -4,3 +4,6 @@ export * from "./queries.js";
 export * from "./retention.js";
 export * from "./agent-usage.js";
 export * from "./metrics.js";
+export * from "./store.js";
+export * from "./clickhouse/client.js";
+export * from "./clickhouse/migrate.js";

@@ -41,9 +41,22 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U sensorium -d sensorium"
           --health-interval 5s --health-timeout 5s --health-retries 20
+      # With CLICKHOUSE_URL set, the contract tests run every tool on both stores.
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.12
+        env:
+          CLICKHOUSE_DB: sensorium_test
+          CLICKHOUSE_USER: sensorium
+          CLICKHOUSE_PASSWORD: sensorium
+        # No health command: the image has no shell, and a service health command always runs in one.
+        # The first step waits for the HTTP ping instead.
+        ports: ["8123:8123"]
     env:
       DATABASE_URL: postgres://sensorium:sensorium@localhost:5432/sensorium
+      CLICKHOUSE_URL: http://sensorium:sensorium@localhost:8123/sensorium_test
     steps:
+      - name: Wait for ClickHouse
+        run: timeout 120 sh -c 'until curl -sf http://localhost:8123/ping; do sleep 2; done'
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:

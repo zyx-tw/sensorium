@@ -197,8 +197,23 @@ export async function dropExpiredPartitions(
     // end is at or before the cutoff. Never drop a day still partly in window.
     if (!day || utcDay(day, 1) > cutoff) continue;
     if (keepAfter && utcDay(day, 1) > keepAfter) continue;
-    await pool.query(`drop table ${name}`);
-    dropped.push(name);
+    // Dropping a partition locks its parent. If a long reader holds the partition (a
+    // backfill to ClickHouse), waiting would queue every insert behind the drop, so
+    // give up after a few seconds; the next sweep tries again.
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("set local lock_timeout = '5s'");
+      await client.query(`drop table ${name}`);
+      await client.query("commit");
+      dropped.push(name);
+    } catch (err) {
+      await client.query("rollback").catch(() => {});
+      if ((err as { code?: string }).code !== "55P03") throw err;
+      console.error(`retention: ${name} is in use, dropping it next sweep`);
+    } finally {
+      client.release();
+    }
   }
   return dropped;
 }

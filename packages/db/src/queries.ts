@@ -121,6 +121,22 @@ export async function storageStats(pool: Pool): Promise<StorageStats> {
   }
   const { rows: series } = await pool.query<{ n: string }>("select reltuples::bigint as n from pg_class where oid = 'metric_series'::regclass");
   const { rows: progress } = await pool.query<{ rolled_until: Date }>("select rolled_until from metric_rollup_progress");
+  const projects = await projectHealth(pool);
+  return {
+    databaseBytes: Number(db[0]!.bytes),
+    tables,
+    metrics: {
+      series: Math.max(0, Number(series[0]?.n ?? 0)),
+      rolledUntil: progress[0]?.rolled_until ?? null,
+    },
+    ...projects,
+  };
+}
+
+/** The projects that went silent in the last hour or had exports refused in the last day. */
+export async function projectHealth(
+  pool: Pool,
+): Promise<Pick<StorageStats, "silentProjects" | "rejectedProjects">> {
   const { rows: silent } = await pool.query<{ name: string; last_seen_at: Date | null }>(
     `select name, last_seen_at from projects
       where last_seen_at is null or last_seen_at < now() - interval '1 hour'
@@ -137,12 +153,6 @@ export async function storageStats(pool: Pool): Promise<StorageStats> {
       order by last_rejected_at desc`,
   );
   return {
-    databaseBytes: Number(db[0]!.bytes),
-    tables,
-    metrics: {
-      series: Math.max(0, Number(series[0]?.n ?? 0)),
-      rolledUntil: progress[0]?.rolled_until ?? null,
-    },
     silentProjects: silent.map((p) => ({ name: p.name, lastSeenAt: p.last_seen_at })),
     rejectedProjects: rejected.map((p) => ({
       name: p.name,

@@ -46,7 +46,7 @@ const PAGE: { title: string; tagline: string; sections: { heading: string; block
       heading: "What it is",
       blocks: [
         {
-          p: "sensorium keeps the logs, traces and metrics of many services in one Postgres store and serves them to agents over MCP. There is no dashboard: the reader is an agent doing maintenance or analysis. It is open source under the MIT License.",
+          p: "sensorium keeps the logs, traces and metrics of many services in one store, Postgres or ClickHouse for volume, and serves them to agents over MCP. There is no dashboard: the reader is an agent doing maintenance or analysis. It is open source under the MIT License.",
         },
       ],
     },
@@ -76,7 +76,7 @@ const PAGE: { title: string; tagline: string; sections: { heading: string; block
               code: "curl -fsSLO https://raw.githubusercontent.com/zyx-tw/sensorium/main/compose.yaml\ncurl -fsSL -o .env https://raw.githubusercontent.com/zyx-tw/sensorium/main/.env.example",
             },
             {
-              text: "Start it. The receiver on port 8787, the MCP endpoint on port 8788 and a daily retention sweep come up from one image, beside Postgres.",
+              text: "Start it. The receiver on port 8787, the MCP endpoint on port 8788 and an hourly retention sweep come up from one image, beside Postgres (and ClickHouse, with `COMPOSE_PROFILES=clickhouse`).",
               code: "docker compose up -d",
             },
             {
@@ -112,7 +112,7 @@ const PAGE: { title: string; tagline: string; sections: { heading: string; block
       heading: "Configure",
       blocks: [
         {
-          p: "Every setting is an environment variable in `.env`. `POSTGRES_PASSWORD` and `SENSORIUM_MCP_TOKEN` are required, and the `SENSORIUM_RETENTION_*_DAYS` keys set how long data stays. [.env.example](https://github.com/zyx-tw/sensorium/blob/main/.env.example) documents every key.",
+          p: "Every setting is an environment variable in `.env`. `POSTGRES_PASSWORD` and `SENSORIUM_MCP_TOKEN` are required, the `SENSORIUM_RETENTION_*_DAYS` keys set how long data stays, and `SENSORIUM_WRITE` and `SENSORIUM_READ` choose Postgres or ClickHouse. [.env.example](https://github.com/zyx-tw/sensorium/blob/main/.env.example) documents every key.",
         },
       ],
     },
