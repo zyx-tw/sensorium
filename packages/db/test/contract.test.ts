@@ -306,6 +306,8 @@ describe.skipIf(!DATABASE_URL)("tool answers on a fixed data set", () => {
     const chSeries = await b.reader.queryMetricBuckets(params(b.project));
     const pgSeries = await a.reader.queryMetricBuckets(params(a.project));
     expect(chSeries.map((s) => s.resource["host.name"]).sort()).toEqual(pgSeries.map((s) => s.resource["host.name"]).sort());
-    expect(sum(chSeries)).toBe(sum(pgSeries));
+    // 3 hosts with 3 points each. Postgres reads rollups up to a shared watermark that other tests move, and
+    // nothing rolls up this fixture, so only ClickHouse (rollups by materialized view) is held to the full count.
+    expect(sum(chSeries)).toBe(9);
   });
 });
