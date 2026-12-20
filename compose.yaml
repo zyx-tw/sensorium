@@ -77,7 +77,8 @@ services:
     volumes:
       - clickhouse:/var/lib/clickhouse
     healthcheck:
-      test: ["CMD-SHELL", "clickhouse-client --user sensorium --password \"$$CLICKHOUSE_PASSWORD\" -q 'select 1'"]
+      # The image has no shell. The client reads CLICKHOUSE_USER and CLICKHOUSE_PASSWORD from the environment.
+      test: ["CMD", "clickhouse-client", "-q", "select 1"]
       interval: 5s
       timeout: 5s
       retries: 30
