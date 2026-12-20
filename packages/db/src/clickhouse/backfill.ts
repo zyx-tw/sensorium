@@ -217,8 +217,9 @@ export async function backfillRollupDay(ch: ClickHouse, pool: Pool, day: Date): 
     (rows) =>
       ch.insertSelect(
         `insert into metric_rollups
-         select project, series_id, bucket, count, sum, min, max, argMaxState(last, toDateTime64(bucket, 3))
-           from input('project String, series_id UInt64, bucket DateTime(''UTC''), count UInt64, sum Float64, min Float64, max Float64, last Float64')`,
+         select project, series_id, bucket, sum(count), sum(sum), min(min), max(max), argMaxState(last, toDateTime64(bucket, 3))
+           from input('project String, series_id UInt64, bucket DateTime(''UTC''), count UInt64, sum Float64, min Float64, max Float64, last Float64')
+          group by project, series_id, bucket`,
         rows.map((r) => ({ ...r, bucket: formatTime(r.bucket) })),
       ),
   );

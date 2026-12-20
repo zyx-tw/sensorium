@@ -864,18 +864,19 @@ export async function listTraces(
     region: string | null;
   }>(
     `with in_window as (
-       select trace_id, span_id, name, start_ts, http_status_code,
+       select trace_id, span_id, parent_span_id, name, start_ts, http_status_code,
          ${routeFromSpanSql("spans")} as route
        from spans
        where project = $1 and start_ts >= $2
          and not ${OUTBOUND_SPAN_SQL}
          and ${INBOUND_SPAN_SQL}
      ),
-     -- One representative span per trace: the earliest inbound span in it.
+     -- One representative span per trace: the earliest inbound span in it. On a tie the root
+     -- span wins, then the lowest span id, so every read picks the same one.
      representative as (
        select distinct on (trace_id) trace_id, span_id, name, start_ts, http_status_code, route
        from in_window
-       order by trace_id, start_ts asc
+       order by trace_id, start_ts asc, (parent_span_id is null) desc, span_id
      ),
      top_traces as (
        select * from representative order by start_ts desc limit $3
@@ -954,7 +955,7 @@ export async function listMetricNames(pool: Pool, params: MetricWindowParams): P
   // number of series, not the number of points.
   const { rows: current } = await pool.query<Row>(
     `with agg as (
-       select s.metric_name, s.kind, x.n, x.first_ts, l.ts as last_ts, l.value as last_value
+       select s.id, s.metric_name, s.kind, x.n, x.first_ts, l.ts as last_ts, l.value as last_value
          from metric_series s
          join lateral (
            select count(*) as n, min(m.ts) as first_ts from metric_samples m
@@ -972,7 +973,7 @@ export async function listMetricNames(pool: Pool, params: MetricWindowParams): P
             sum(n) over w as point_count, min(first_ts) over w as first_ts
        from agg
      window w as (partition by metric_name)
-      order by metric_name asc, last_ts desc`,
+      order by metric_name asc, last_ts desc, id desc`,
     values,
   );
   // Points from before 0008 sit in metric_points_legacy until they expire. Read
