@@ -1,0 +1,147 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { LogRow, MetricPointRow, SpanRow } from "@sensorium/core";
+import { Pool } from "pg";
+import { backfillDay, backfillSeries, compareDays, SIGNALS } from "../src/clickhouse/backfill.js";
+import { ClickHouse } from "../src/clickhouse/client.js";
+import { runClickHouseMigrations, splitStatements } from "../src/clickhouse/migrate.js";
+import { insertMetricPoints } from "../src/metrics.js";
+import { runMigrations } from "../src/migrate.js";
+import { createProject, insertLogs, insertSpans } from "../src/queries.js";
+import { DEFAULT_RETENTION, utcDay } from "../src/retention.js";
+import { clickhouseReader, createWriter, storeConfigFromEnv } from "../src/store.js";
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const CLICKHOUSE_URL = process.env.CLICKHOUSE_URL;
+
+describe("store config", () => {
+  test("defaults to Postgres and needs CLICKHOUSE_URL for anything else", () => {
+    expect(storeConfigFromEnv({})).toEqual({ clickhouseUrl: undefined, write: "postgres", read: "postgres" });
+    expect(() => storeConfigFromEnv({ SENSORIUM_WRITE: "both" })).toThrow("CLICKHOUSE_URL");
+    expect(() => storeConfigFromEnv({ SENSORIUM_READ: "elastic" })).toThrow("SENSORIUM_READ");
+    expect(storeConfigFromEnv({ SENSORIUM_WRITE: "both", CLICKHOUSE_URL: "http://x:8123/db" }).write).toBe("both");
+  });
+
+  test("splitStatements drops comments and splits at a semicolon that ends a line", () => {
+    expect(splitStatements("-- a\ncreate table a (x int);\n\n-- b\ncreate table b (y int);\n")).toEqual([
+      "create table a (x int)",
+      "create table b (y int)",
+    ]);
+  });
+});
+
+describe.skipIf(!DATABASE_URL || !CLICKHOUSE_URL)("ClickHouse migrations, dual write and backfill (integration)", () => {
+  let pool: Pool;
+  let ch: ClickHouse;
+  const project = `chmove-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+
+  beforeAll(async () => {
+    pool = new Pool({ connectionString: DATABASE_URL });
+    await runMigrations(pool);
+    await createProject(pool, project, `token-${project}`);
+    // A database of its own: backfill deletes and copies whole days.
+    const url = new URL(CLICKHOUSE_URL!);
+    const admin = new ClickHouse(url.toString());
+    const name = `sensorium_backfill_${process.pid}`;
+    await admin.exec(`drop database if exists ${name}`);
+    await admin.exec(`create database ${name}`);
+    url.pathname = `/${name}`;
+    ch = new ClickHouse(url.toString());
+  });
+
+  afterAll(async () => {
+    await ch.exec(`drop database if exists ${ch.database}`);
+    await pool.end();
+  });
+
+  test("migrations apply once and set each TTL from the retention settings", async () => {
+    const first = await runClickHouseMigrations(ch, DEFAULT_RETENTION);
+    expect(first.applied).toEqual(["0001_init.sql"]);
+    const again = await runClickHouseMigrations(ch, DEFAULT_RETENTION);
+    expect(again.applied).toEqual([]);
+    const ttl = async (table: string) =>
+      (await ch.query<{ e: string }>("select engine_full as e from system.tables where database = currentDatabase() and name = {t:String}", { t: table }))[0]!.e;
+    expect(await ttl("spans")).toContain(`toIntervalDay(${DEFAULT_RETENTION.spanDays})`);
+    await runClickHouseMigrations(ch, { ...DEFAULT_RETENTION, spanDays: 3 });
+    expect(await ttl("spans")).toContain("toIntervalDay(3)");
+    expect(await ttl("metric_samples")).toContain(`toIntervalDay(${DEFAULT_RETENTION.metricDays})`);
+  });
+
+  test("backfill copies what only Postgres has, and compare finds the counts equal", async () => {
+    const now = Date.now();
+    const today = utcDay(new Date(now));
+    // Rows from earlier today, written to Postgres only, as before dual-write began.
+    const at = (minutes: number) => new Date(Math.max(today.getTime(), now - minutes * 60_000));
+    const spans: SpanRow[] = Array.from({ length: 30 }, (_, i) => ({
+      project,
+      traceId: i.toString(16).padStart(32, "0"),
+      spanId: i.toString(16).padStart(16, "0"),
+      parentSpanId: null,
+      name: "GET /",
+      kind: "server",
+      startTs: at(20 + i),
+      endTs: at(20 + i),
+      durationMs: i,
+      statusCode: "unset",
+      httpStatusCode: 200,
+      resource: { "service.name": "web" },
+      attributes: { "http.route": "/" },
+    }));
+    const logs: LogRow[] = Array.from({ length: 12 }, (_, i) => ({
+      project,
+      ts: at(15 + i),
+      severity: "INFO",
+      body: `line ${i}`,
+      traceId: null,
+      spanId: null,
+      resource: {},
+      attributes: {},
+    }));
+    const points: MetricPointRow[] = Array.from({ length: 40 }, (_, i) => ({
+      project,
+      metricName: "cpu",
+      ts: at(10 + i),
+      kind: "gauge",
+      value: i,
+      attributes: { core: String(i % 4) },
+      resource: { "host.name": "a" },
+    }));
+    await insertSpans(pool, spans);
+    await insertLogs(pool, logs);
+    await insertMetricPoints(pool, points);
+    const before = new Date(now);
+    const missing = await compareDays(ch, pool, [today], before, project);
+    expect(missing.every((r) => r.clickhouse === 0 && r.postgres > 0)).toBe(true);
+
+    // Dual-write starts: a new row lands in both.
+    const writer = createWriter(pool, ch, "both");
+    await writer.insertLogs([{ ...logs[0]!, ts: new Date(now), body: "after" }]);
+
+    await backfillSeries(ch, pool);
+    for (const signal of SIGNALS) await backfillDay(ch, pool, signal, today, before);
+    // A second run changes nothing: each run deletes before it copies.
+    for (const signal of SIGNALS) await backfillDay(ch, pool, signal, today, before);
+
+    const counts = await compareDays(ch, pool, [today], new Date(now + 1), project);
+    for (const r of counts) expect({ signal: r.signal, n: r.clickhouse }).toEqual({ signal: r.signal, n: r.postgres });
+    expect(counts.find((r) => r.signal === "logs")!.postgres).toBe(13);
+
+    const reader = clickhouseReader(pool, ch);
+    const series = await reader.queryMetrics({ project, metricName: "cpu", since: today });
+    expect(series.summary.count).toBe(40);
+    expect(series.points[0]!.resource).toEqual({ "host.name": "a" });
+    const buckets = await reader.queryMetricBuckets({ project, metricName: "cpu", since: today, stepSeconds: 86_400 });
+    expect(buckets.reduce((n, s) => n + s.buckets.reduce((m, b) => m + b.count, 0), 0)).toBe(40);
+    const stats = await reader.storageStats();
+    expect(stats.tables.find((t) => t.table === "spans")!.bytes).toBeGreaterThan(0);
+  });
+
+  test("a failed ClickHouse write in both mode does not fail the export", async () => {
+    const errors: string[] = [];
+    const broken = new ClickHouse("http://nobody:wrong@127.0.0.1:1/none", { timeoutMs: 2_000 });
+    const writer = createWriter(pool, broken, "both", (signal) => errors.push(signal));
+    expect(await writer.insertLogs([{ project, ts: new Date(), severity: "INFO", body: "x", traceId: null, spanId: null, resource: {}, attributes: {} }])).toBe(1);
+    expect(errors).toEqual(["logs"]);
+    expect(await writer.ready()).toBe(true);
+    expect(await createWriter(pool, broken, "clickhouse").ready()).toBe(false);
+  });
+});

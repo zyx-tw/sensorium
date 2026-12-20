@@ -1,4 +1,4 @@
-import { getPool } from "@sensorium/db";
+import { ClickHouse, createReader, getPool, storeConfigFromEnv } from "@sensorium/db";
 import { mcpAuthConfigFromEnv } from "./auth.js";
 import { createMcpApp } from "./server.js";
 
@@ -12,10 +12,13 @@ const pool = getPool({
   statement_timeout: 15_000,
   connectionTimeoutMillis: 5_000,
 });
-const app = createMcpApp(pool, auth);
+const store = storeConfigFromEnv();
+// The same 15-second limit on ClickHouse, and a readonly session there too.
+const ch = store.clickhouseUrl ? new ClickHouse(store.clickhouseUrl, { timeoutMs: 15_000, readonly: true }) : null;
+const app = createMcpApp(pool, auth, createReader(pool, ch, store.read));
 
 Bun.serve({ port, fetch: app.fetch });
 
 console.log(
-  `sensorium mcp listening on :${port} (${[auth.staticToken && "static token", auth.oidc && `OIDC ${auth.oidc.issuer}`].filter(Boolean).join(" + ")})`,
+  `sensorium mcp listening on :${port}, reading ${store.read} (${[auth.staticToken && "static token", auth.oidc && `OIDC ${auth.oidc.issuer}`].filter(Boolean).join(" + ")})`,
 );

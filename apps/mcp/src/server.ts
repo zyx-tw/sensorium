@@ -1,13 +1,13 @@
 import { createMcpHandler, isLegacyRequest, McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
-import { databaseReady, type Pool } from "@sensorium/db";
+import { postgresReader, type Pool, type Reader } from "@sensorium/db";
 import { createMcpAuth, McpAuthError, type McpAuthConfig } from "./auth.js";
 import { registerTools } from "./tools.js";
 
 export const SERVER_INFO = { name: "sensorium-mcp", version: "0.0.0" };
 
-function buildServer(pool: Pool): McpServer {
+function buildServer(reader: Reader): McpServer {
   const server = new McpServer(SERVER_INFO);
-  registerTools(server, pool);
+  registerTools(server, reader);
   return server;
 }
 
@@ -16,9 +16,13 @@ function buildServer(pool: Pool): McpServer {
  * Stateless: the SDK's handler builds a fresh McpServer per request, which suits read-only
  * tools, and it serves both the 2025 and the 2026-07-28 protocol revisions.
  */
-export function createMcpApp(pool: Pool, auth: McpAuthConfig | ReturnType<typeof createMcpAuth>) {
+export function createMcpApp(
+  pool: Pool,
+  auth: McpAuthConfig | ReturnType<typeof createMcpAuth>,
+  reader: Reader = postgresReader(pool),
+) {
   const gate = "authenticate" in auth ? auth : createMcpAuth(auth);
-  const handler = createMcpHandler(() => buildServer(pool), {
+  const handler = createMcpHandler(() => buildServer(reader), {
     legacy: "reject",
     onerror: (err) => console.error("mcp:", err.message),
   });
@@ -32,7 +36,7 @@ export function createMcpApp(pool: Pool, auth: McpAuthConfig | ReturnType<typeof
     if (req.method !== "POST") {
       return Response.json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null }, { status: 405 });
     }
-    const server = buildServer(pool);
+    const server = buildServer(reader);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     try {
@@ -51,7 +55,7 @@ export function createMcpApp(pool: Pool, auth: McpAuthConfig | ReturnType<typeof
     }
 
     if (req.method === "GET" && url.pathname === "/ready") {
-      return (await databaseReady(pool))
+      return (await reader.ready())
         ? Response.json({ status: "ready" })
         : Response.json({ status: "database unavailable" }, { status: 503 });
     }

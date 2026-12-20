@@ -1,21 +1,6 @@
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { buildSpanTree } from "@sensorium/core";
-import {
-  agentUsage,
-  queryMetricBuckets,
-  errorSummary,
-  listMetricNames,
-  listProjects,
-  listTraces,
-  queryLogs,
-  queryMetrics,
-  queryTraceSpans,
-  searchLogs,
-  serviceHealth,
-  storageStats,
-  topSources,
-  type Pool,
-} from "@sensorium/db";
+import type { Reader } from "@sensorium/db";
 import { z } from "zod";
 
 /**
@@ -42,7 +27,7 @@ function result(data: unknown, limit?: number): CallToolResult & { structuredCon
 }
 
 /** Registers the read-only observability tools. All reads are cross-project: every authenticated reader sees every project. */
-export function registerTools(server: McpServer, pool: Pool): void {
+export function registerTools(server: McpServer, reader: Reader): void {
   server.registerTool(
     "list_projects",
     {
@@ -52,7 +37,7 @@ export function registerTools(server: McpServer, pool: Pool): void {
       annotations: READ_ONLY,
       outputSchema: OUTPUT,
     },
-    async () => result(await listProjects(pool)),
+    async () => result(await reader.listProjects()),
   );
 
   server.registerTool(
@@ -60,13 +45,13 @@ export function registerTools(server: McpServer, pool: Pool): void {
     {
       title: "Storage stats",
       description:
-        "Health of sensorium itself: database size, size and partition range of each table (oldest and newest day " +
-        "kept), rows waiting in default partitions, and the projects that have stopped sending. Check it when " +
+        "Health of sensorium itself: storage size, size and day range of each table (oldest and newest day kept), " +
+        "rows waiting in default partitions (Postgres), and the projects that have stopped sending. Check it when " +
         "data looks missing: a full disk or a stopped retention sweep shows here first.",
       annotations: READ_ONLY,
       outputSchema: OUTPUT,
     },
-    async () => result(await storageStats(pool)),
+    async () => result(await reader.storageStats()),
   );
 
   server.registerTool(
@@ -92,7 +77,7 @@ export function registerTools(server: McpServer, pool: Pool): void {
             }),
     },
     async ({ project, since, until, severity, contains, traceId, ip, route, limit }) => {
-      const rows = await queryLogs(pool, {
+      const rows = await reader.queryLogs({
         project,
         since: new Date(since),
         until: until ? new Date(until) : undefined,
@@ -120,7 +105,7 @@ export function registerTools(server: McpServer, pool: Pool): void {
             }),
     },
     async ({ project, traceId }) => {
-      const spans = await queryTraceSpans(pool, { project, traceId });
+      const spans = await reader.queryTraceSpans({ project, traceId });
       return result(buildSpanTree(spans));
     },
   );
@@ -147,7 +132,7 @@ export function registerTools(server: McpServer, pool: Pool): void {
             }),
     },
     async ({ project, windowMinutes, limit }) =>
-      result(await listTraces(pool, { project, windowMinutes, limit })),
+      result(await reader.listTraces({ project, windowMinutes, limit })),
   );
 
   server.registerTool(
@@ -167,7 +152,7 @@ export function registerTools(server: McpServer, pool: Pool): void {
       }),
     },
     async ({ project, since, until }) =>
-      result(await agentUsage(pool, { project, since: new Date(since), until: until ? new Date(until) : undefined })),
+      result(await reader.agentUsage({ project, since: new Date(since), until: until ? new Date(until) : undefined })),
   );
 
   server.registerTool(
@@ -184,7 +169,7 @@ export function registerTools(server: McpServer, pool: Pool): void {
               windowMinutes: z.number().int().positive().max(7 * 24 * 60).default(60),
             }),
     },
-    async ({ project, windowMinutes }) => result(await errorSummary(pool, { project, windowMinutes })),
+    async ({ project, windowMinutes }) => result(await reader.errorSummary({ project, windowMinutes })),
   );
 
   server.registerTool(
@@ -204,7 +189,7 @@ export function registerTools(server: McpServer, pool: Pool): void {
       }),
     },
     async ({ project, windowMinutes, service, limit }) =>
-      result(await serviceHealth(pool, { project, windowMinutes, service, limit })),
+      result(await reader.serviceHealth({ project, windowMinutes, service, limit })),
   );
 
   server.registerTool(
@@ -229,7 +214,7 @@ export function registerTools(server: McpServer, pool: Pool): void {
               limit: z.number().int().positive().max(1000).default(20).describe("max number of source IPs to return"),
             }),
     },
-    async ({ project, windowMinutes, limit }) => result(await topSources(pool, { project, windowMinutes, limit })),
+    async ({ project, windowMinutes, limit }) => result(await reader.topSources({ project, windowMinutes, limit })),
   );
 
   server.registerTool(
@@ -273,11 +258,11 @@ export function registerTools(server: McpServer, pool: Pool): void {
     },
     async ({ project, metricName, since, until, limit, step }) => {
       const window = { project, since: new Date(since), until: until ? new Date(until) : undefined };
-      if (!metricName) return result(await listMetricNames(pool, window));
+      if (!metricName) return result(await reader.listMetricNames(window));
       if (step) {
-        return result({ project, metricName, step, series: await queryMetricBuckets(pool, { ...window, metricName, stepSeconds: step, limit }) });
+        return result({ project, metricName, step, series: await reader.queryMetricBuckets({ ...window, metricName, stepSeconds: step, limit }) });
       }
-      return result(await queryMetrics(pool, { ...window, metricName, limit }));
+      return result(await reader.queryMetrics({ ...window, metricName, limit }));
     },
   );
 
@@ -296,6 +281,6 @@ export function registerTools(server: McpServer, pool: Pool): void {
             }),
     },
     async ({ project, q, since, limit }) =>
-      result(await searchLogs(pool, { project, q, since: new Date(since), limit }), Math.min(limit ?? 100, 1000)),
+      result(await reader.searchLogs({ project, q, since: new Date(since), limit }), Math.min(limit ?? 100, 1000)),
   );
 }

@@ -2,19 +2,22 @@
 # sensorium <role>: the image's one entry point.
 #   ingest                    the OTLP/HTTP receiver on $PORT (8787)
 #   mcp                       the MCP endpoint on $MCP_PORT (8788)
-#   migrate                   apply packages/db/migrations; safe to run again
+#   migrate                   apply packages/db/migrations (and packages/db/clickhouse
+#                             when CLICKHOUSE_URL is set); safe to run again
 #   register-project <name>   print a new ingest token for <name>; running it
 #                             again for the same name rotates the token
 #   retention                 one sweep: partitions ahead, expired rows out
 #   retention-hourly          a sweep now and every hour (metric rollups run
 #                             in each sweep), 5 minutes after a failure
 #   retention-daily           the same every 24 hours (rollups then lag a day)
+#   backfill --before <time>  copy Postgres history into ClickHouse (a move)
+#   compare [--days N]        rows per day and signal in both stores
 set -eu
 cd /app
 case "${1:-}" in
 ingest) exec bun run apps/ingest/src/index.ts ;;
 mcp) exec bun run apps/mcp/src/index.ts ;;
-migrate | register-project | retention) exec bun run packages/db/src/cli.ts "$@" ;;
+migrate | register-project | retention | backfill | compare) exec bun run packages/db/src/cli.ts "$@" ;;
 retention-hourly | retention-daily)
 	every=3600
 	[ "$1" = retention-daily ] && every=86400
@@ -31,7 +34,7 @@ retention-hourly | retention-daily)
 	done
 	;;
 *)
-	echo "usage: sensorium ingest | mcp | migrate | register-project <name> | retention | retention-hourly | retention-daily" >&2
+	echo "usage: sensorium ingest | mcp | migrate | register-project <name> | retention | retention-hourly | retention-daily | backfill | compare" >&2
 	exit 2
 	;;
 esac

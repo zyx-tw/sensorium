@@ -1,5 +1,7 @@
 # sensorium on Docker Compose: Postgres, the OTLP receiver, the MCP endpoint
-# and the hourly retention sweep, all from one image.
+# and the hourly retention sweep, all from one image. Metrics, spans and logs
+# can live in ClickHouse instead (about 50 times smaller): set
+# COMPOSE_PROFILES=clickhouse and the CLICKHOUSE_* keys in .env (see README).
 #
 #   cp .env.example .env      # set POSTGRES_PASSWORD and SENSORIUM_MCP_TOKEN (or the OIDC keys)
 #   docker compose up -d
@@ -52,6 +54,34 @@ services:
       timeout: 5s
       retries: 30
 
+  # Only with COMPOSE_PROFILES=clickhouse. Sized for a small VM: small caches,
+  # system log tables off, 2 threads per query; the container's memory limit is
+  # the hard cap, and the server keeps itself under 80% of it.
+  clickhouse:
+    profiles: [clickhouse]
+    image: ${SENSORIUM_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.12}
+    restart: unless-stopped
+    mem_limit: ${SENSORIUM_CLICKHOUSE_MEMORY:-1g}
+    environment:
+      CLICKHOUSE_DB: sensorium
+      CLICKHOUSE_USER: sensorium
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "0"
+    configs:
+      - source: clickhouse-server
+        target: /etc/clickhouse-server/config.d/sensorium.xml
+      - source: clickhouse-users
+        target: /etc/clickhouse-server/users.d/sensorium.xml
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    volumes:
+      - clickhouse:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user sensorium --password \"$$CLICKHOUSE_PASSWORD\" -q 'select 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
   # Applies the schema and exits; the other roles start once it succeeds.
   migrate:
     <<: *sensorium
@@ -61,6 +91,9 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+        required: false
 
   ingest:
     <<: *sensorium
@@ -113,3 +146,47 @@ services:
 
 volumes:
   postgres:
+  clickhouse:
+
+configs:
+  clickhouse-server:
+    content: |
+      <clickhouse>
+        <mark_cache_size>134217728</mark_cache_size>
+        <index_mark_cache_size>33554432</index_mark_cache_size>
+        <uncompressed_cache_size>16777216</uncompressed_cache_size>
+        <primary_index_cache_size>67108864</primary_index_cache_size>
+        <max_server_memory_usage_to_ram_ratio>0.8</max_server_memory_usage_to_ram_ratio>
+        <query_log remove="1"/>
+        <query_thread_log remove="1"/>
+        <query_views_log remove="1"/>
+        <query_metric_log remove="1"/>
+        <part_log remove="1"/>
+        <trace_log remove="1"/>
+        <text_log remove="1"/>
+        <metric_log remove="1"/>
+        <latency_log remove="1"/>
+        <error_log remove="1"/>
+        <asynchronous_metric_log remove="1"/>
+        <processors_profile_log remove="1"/>
+        <opentelemetry_span_log remove="1"/>
+        <session_log remove="1"/>
+        <blob_storage_log remove="1"/>
+        <backup_log remove="1"/>
+        <s3queue_log remove="1"/>
+        <backups>
+          <allowed_path>/var/lib/clickhouse/backups/</allowed_path>
+        </backups>
+      </clickhouse>
+  clickhouse-users:
+    content: |
+      <clickhouse>
+        <profiles>
+          <default>
+            <max_threads>2</max_threads>
+            <max_memory_usage>536870912</max_memory_usage>
+            <max_bytes_before_external_group_by>268435456</max_bytes_before_external_group_by>
+            <max_bytes_before_external_sort>268435456</max_bytes_before_external_sort>
+          </default>
+        </profiles>
+      </clickhouse>

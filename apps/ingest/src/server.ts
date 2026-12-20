@@ -7,15 +7,7 @@ import {
   type OtlpMetricsPayload,
   type OtlpTracesPayload,
 } from "@sensorium/core";
-import {
-  databaseReady,
-  insertLogs,
-  insertMetricPoints,
-  insertSpans,
-  recordProjectRejection,
-  touchProjectLastSeen,
-  type Pool,
-} from "@sensorium/db";
+import { createWriter, recordProjectRejection, touchProjectLastSeen, type Pool, type Writer } from "@sensorium/db";
 import { createIngestAuth, type IngestAuth } from "./auth.js";
 import { serveLanding } from "./landing.js";
 import { decodeLogsRequestProtobuf, decodeMetricsRequestProtobuf, decodeTraceRequestProtobuf } from "./otlp-protobuf.js";
@@ -36,6 +28,8 @@ export interface IngestOptions {
   maxBodyBytes?: number;
   maxInFlight?: number;
   auth?: IngestAuth;
+  /** Where rows go (see @sensorium/db store.ts); Postgres when unset. */
+  writer?: Writer;
   now?: () => number;
 }
 
@@ -90,6 +84,7 @@ export function createIngestApp(pool: Pool, options: IngestOptions = {}) {
     now = Date.now,
   } = options;
   const auth = options.auth ?? createIngestAuth(pool, now);
+  const writer = options.writer ?? createWriter(pool, null, "postgres");
   const lastSeenWritten = new Map<string, number>();
   const lastRejectionWritten = new Map<string, number>();
   let inFlight = 0;
@@ -220,7 +215,7 @@ export function createIngestApp(pool: Pool, options: IngestOptions = {}) {
     // Unlike /health, /ready fails while the database does not answer: the state in which
     // every export gets a 503. Compose healthchecks use it.
     if (req.method === "GET" && url.pathname === "/ready") {
-      return (await databaseReady(pool))
+      return (await writer.ready())
         ? Response.json({ status: "ready" })
         : Response.json({ status: "database unavailable" }, { status: 503 });
     }
@@ -228,14 +223,14 @@ export function createIngestApp(pool: Pool, options: IngestOptions = {}) {
     if (req.method === "POST" && url.pathname === "/v1/logs") {
       return handleExport(req, (project, body, format) => {
         const payload = decode<OtlpLogsPayload>(body, format, decodeLogsRequestProtobuf);
-        return insertLogs(pool, mapped(() => mapOtlpLogsToRows(project, payload)));
+        return writer.insertLogs(mapped(() => mapOtlpLogsToRows(project, payload)));
       });
     }
 
     if (req.method === "POST" && url.pathname === "/v1/traces") {
       return handleExport(req, (project, body, format) => {
         const payload = decode<OtlpTracesPayload>(body, format, decodeTraceRequestProtobuf);
-        return insertSpans(pool, mapped(() => mapOtlpTracesToRows(project, payload)));
+        return writer.insertSpans(mapped(() => mapOtlpTracesToRows(project, payload)));
       });
     }
 
@@ -243,7 +238,7 @@ export function createIngestApp(pool: Pool, options: IngestOptions = {}) {
       return handleExport(req, (project, body, format) => {
         const payload = decode<OtlpMetricsPayload>(body, format, decodeMetricsRequestProtobuf);
         const rows = mapped(() => mapOtlpMetricsToRows(project, payload)).filter((row) => !dropMetric(row.metricName));
-        return insertMetricPoints(pool, rows);
+        return writer.insertMetricPoints(rows);
       });
     }
 

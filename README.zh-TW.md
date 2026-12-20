@@ -20,7 +20,7 @@ $ error_summary { "project": "reel", "windowMinutes": 1440 }
 {"project": "reel", "windowMinutes": 1440, "errorLogCount": 1, "errorSpanCount": 0, "topMessages": [{"body": "round failed", "count": 1}]}
 ```
 
-你的服務早就會送 OpenTelemetry，但凌晨三點讀 log 的，越來越常是 agent，而不是盯著儀表板的人。sensorium 把許多服務的 log、trace 和 metric 存在同一個 Postgres，再透過 MCP 交給 agent。「哪裡壞了？」變成一次工具呼叫。
+你的服務早就會送 OpenTelemetry，但凌晨三點讀 log 的，越來越常是 agent，而不是盯著儀表板的人。sensorium 把許多服務的 log、trace 和 metric 存在同一個儲存（Postgres，量大時用 ClickHouse），再透過 MCP 交給 agent。「哪裡壞了？」變成一次工具呼叫。
 
 ## 功能
 
@@ -38,7 +38,7 @@ curl -fsSL -o .env https://raw.githubusercontent.com/zyx-tw/sensorium/main/.env.
 docker compose up -d
 ```
 
-這會啟動 Postgres 並套用 schema，同時從 `ghcr.io/zyx-tw/sensorium` 執行 8787 port 的接收端、8788 port 的 MCP 端點，以及每 24 小時一次的清除工作。
+這會啟動 Postgres 並套用 schema，同時從 `ghcr.io/zyx-tw/sensorium` 執行 8787 port 的接收端、8788 port 的 MCP 端點，以及每小時一次的清除工作。
 
 > [!IMPORTANT]
 > 兩個 port 都只聽 127.0.0.1，權杖放在 Authorization 標頭裡傳送。在機器外的任何東西連進來之前，前面要先放一個有 TLS 的反向代理。
@@ -117,9 +117,31 @@ sensorium.example.com {
 | `SENSORIUM_RETENTION_ROLLUP_DAYS` | 5 分鐘 metric 彙總保留天數 | `90` |
 | `SENSORIUM_RETENTION_SPAN_DAYS`、`SENSORIUM_RETENTION_LOG_DAYS` | span 和 log 保留天數 | `30` |
 | `SENSORIUM_RETENTION_AHEAD_DAYS` | 預先建立幾天的分區 | `7` |
+| `COMPOSE_PROFILES=clickhouse`、`CLICKHOUSE_PASSWORD`、`CLICKHOUSE_URL` | 啟動並連到 ClickHouse | 未設定 |
+| `SENSORIUM_WRITE` | metric、span、log 寫到哪裡：`postgres`、`both` 或 `clickhouse` | `postgres` |
+| `SENSORIUM_READ` | MCP 工具從哪裡讀：`postgres` 或 `clickhouse` | `postgres` |
+| `SENSORIUM_CLICKHOUSE_MEMORY` | ClickHouse 容器的記憶體上限 | `1g` |
 | `DATABASE_URL`、`PORT`、`MCP_PORT` | 只有從原始碼執行時需要 | |
 
-依實際流量估算 metric 的保留天數。每個資料點在磁碟上約佔 90 bytes，每個不同的 series 只存一次。
+依實際流量估算 metric 的保留天數。每個資料點在 Postgres 約佔 90 bytes，在 ClickHouse 只要幾 bytes。每個不同的 series 只存一次。
+
+## 儲存
+
+Postgres 一定存專案、token 雜湊和 metric series。metric、span、log 預設存在 Postgres，也可以改存 ClickHouse（欄式儲存，同樣的資料只佔一小部分空間）。兩邊的 MCP 工具回答相同，由 `packages/db/test/contract.test.ts` 檢查。
+
+ClickHouse 跑在同一個 Compose 檔，記憶體上限是 `SENSORIUM_CLICKHOUSE_MEMORY`。每張表依 `SENSORIUM_RETENTION_*` 用 TTL 整天到期。新實例可以直接用 ClickHouse：設定 3 個 `CLICKHOUSE` 鍵、`SENSORIUM_WRITE=clickhouse` 和 `SENSORIUM_READ=clickhouse`。
+
+### 搬到 ClickHouse
+
+有歷史資料的實例可以不中斷地搬。最後一步之前，Postgres 都是正本。
+
+1. 設定 `COMPOSE_PROFILES`、`CLICKHOUSE_PASSWORD`、`CLICKHOUSE_URL` 和 `SENSORIUM_WRITE=both`，執行 `docker compose up -d`，記下時間。
+2. 複製歷史：`docker compose run --rm migrate backfill --before <那個時間> --rollups`，可以重跑。
+3. 比對：`docker compose run --rm migrate compare --days 8` 印出兩邊每天每種訊號的筆數，有差異就以 2 結束。
+4. 設定 `SENSORIUM_READ=clickhouse`，執行 `docker compose up -d`。
+5. 沒有程式直接讀 Postgres 的遙測表之後，設定 `SENSORIUM_WRITE=clickhouse`。
+
+第 5 步之前要退回，設定 `SENSORIUM_READ=postgres` 即可。第 5 步之後，Postgres 會缺少之後收到的資料。舊表會留到你刪除為止。
 
 ## 運作方式
 

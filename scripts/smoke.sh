@@ -52,7 +52,7 @@ rpc() {
 rpc '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' |
 	grep -q '"serverInfo"' || fail "MCP initialize failed"
 tools=$(rpc '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
-for tool in list_projects query_logs query_traces list_traces error_summary top_sources query_metrics search; do
+for tool in list_projects query_logs query_traces list_traces error_summary service_health top_sources query_metrics search; do
 	echo "$tools" | grep -q "\"name\":\"$tool\"" || fail "MCP does not list $tool"
 done
 since=$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)

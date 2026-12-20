@@ -6,8 +6,10 @@ Bun and Turborepo workspace: `apps/ingest` (the OTLP/HTTP receiver), `apps/mcp` 
 
 - The ingest token alone decides the project. Never scope records by `service.namespace` or any other value a producer sends.
 - The MCP server stays read-only. Do not add a tool that writes.
-- Schema changes are new files in `packages/db/migrations`. Never edit an applied migration.
-- Keep `metric_samples`, `metric_rollups`, `spans` and `logs` partitioned by UTC day, so retention drops whole partitions. `metric_points` is a read-only view (migration 0008): write metrics through `insertMetricPoints`.
+- Schema changes are new files in `packages/db/migrations` (Postgres) or `packages/db/clickhouse` (ClickHouse). Never edit an applied migration.
+- Keep `metric_samples`, `metric_rollups`, `spans` and `logs` partitioned by UTC day in both stores, so retention drops whole days. `metric_points` is a read-only Postgres view (migration 0008): write metrics through the `Writer` in `packages/db/src/store.ts`.
+- A read the MCP tools use exists on both stores (`queries.ts` and `clickhouse/read.ts`) and answers the same; `packages/db/test/contract.test.ts` holds them to it.
+- `compose.yaml` is copied to the zyx instance on every deploy: a new service goes behind a profile, and a new setting defaults to the current behaviour.
 - Tokens never appear in logs or tool output.
 - Repository documents and code comments are English.
 

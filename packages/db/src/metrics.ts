@@ -41,7 +41,7 @@ const lastMetricWritten = new WeakMap<Pool, Map<string, number>>();
 export const LAST_METRIC_INTERVAL_MS = 30_000;
 
 /** Marks the projects as having sent metrics now, at most once per interval each. */
-async function touchLastMetric(pool: Pool, projects: Iterable<string>): Promise<void> {
+export async function touchLastMetric(pool: Pool, projects: Iterable<string>): Promise<void> {
   let written = lastMetricWritten.get(pool);
   if (!written) {
     written = new Map();
@@ -71,7 +71,7 @@ function cacheFor(pool: Pool): Map<string, string> {
  * ingest and the compatibility trigger agree on it. Ids for this batch live in
  * a map of the call's own, so a cache cleared by another request cannot lose them.
  */
-async function resolveSeries(pool: Pool, rows: MetricPointRow[]): Promise<string[]> {
+export async function resolveSeries(pool: Pool, rows: MetricPointRow[]): Promise<string[]> {
   const cache = cacheFor(pool);
   const keys = rows.map(cacheKey);
   const resolved = new Map<string, string>();
