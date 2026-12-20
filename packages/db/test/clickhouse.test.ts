@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { LogRow, MetricPointRow, SpanRow } from "@sensorium/core";
 import { Pool } from "pg";
-import { backfillDay, backfillSeries, compareDays, SIGNALS } from "../src/clickhouse/backfill.js";
+import { backfillDay, backfillRollupDay, backfillSeries, compareDays, SIGNALS } from "../src/clickhouse/backfill.js";
 import { ClickHouse, ClickHouseError } from "../src/clickhouse/client.js";
 import { runClickHouseMigrations, splitStatements } from "../src/clickhouse/migrate.js";
 import { insertMetricPoints } from "../src/metrics.js";
 import { runMigrations } from "../src/migrate.js";
 import { createProject, insertLogs, insertSpans } from "../src/queries.js";
-import { DEFAULT_RETENTION, utcDay } from "../src/retention.js";
+import { DEFAULT_RETENTION, ensurePartitions, partitionName, utcDay } from "../src/retention.js";
 import { clickhouseReader, createWriter, storeConfigFromEnv } from "../src/store.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -139,6 +139,37 @@ describe.skipIf(!DATABASE_URL || !CLICKHOUSE_URL)("ClickHouse migrations, dual w
     expect(buckets.reduce((n, s) => n + s.buckets.reduce((m, b) => m + b.count, 0), 0)).toBe(40);
     const stats = await reader.storageStats();
     expect(stats.tables.find((t) => t.table === "spans")!.bytes).toBeGreaterThan(0);
+  });
+
+  test("backfill copies Postgres rollups for a day with no raw samples left", async () => {
+    // A day long past metric retention: only its 5-minute rollups are left in Postgres.
+    const day = utcDay(new Date(), -40);
+    await ensurePartitions(pool, 0, day, "metric_rollups");
+    const { rows } = await pool.query<{ id: string }>("select id from metric_series where project = $1 and metric_name = 'cpu' limit 2", [project]);
+    expect(rows.length).toBe(2);
+    const table = partitionName(day, "metric_rollups");
+    for (const [i, { id }] of rows.entries()) {
+      for (const minutes of [0, 5, 10]) {
+        await pool.query(`insert into ${table} (series_id, bucket, count, sum, min, max, last) values ($1, $2, $3, $4, $5, $6, $7)`, [
+          id,
+          new Date(day.getTime() + minutes * 60_000),
+          10,
+          10 * (i + minutes),
+          i,
+          i + minutes,
+          i + minutes,
+        ]);
+      }
+    }
+    await backfillSeries(ch, pool);
+    expect(await backfillRollupDay(ch, pool, day)).toBe(6);
+    // Again: each run deletes the day before it copies.
+    expect(await backfillRollupDay(ch, pool, day)).toBe(6);
+    const reader = clickhouseReader(pool, ch);
+    const buckets = await reader.queryMetricBuckets({ project, metricName: "cpu", since: day, until: utcDay(day, 1), stepSeconds: 3600 });
+    const flat = buckets.flatMap((s) => s.buckets);
+    expect(flat.reduce((n, b) => n + b.count, 0)).toBe(60);
+    expect(Math.max(...flat.map((b) => b.last))).toBe(11);
   });
 
   test("a ClickHouse that accepts and never answers costs one timeout, not the export", async () => {
