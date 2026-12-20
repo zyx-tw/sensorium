@@ -59,7 +59,8 @@ services:
   # the hard cap, and the server keeps itself under 80% of it.
   clickhouse:
     profiles: [clickhouse]
-    image: ${SENSORIUM_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.12}
+    # A full version: the 26.12 tag was rebuilt without a shell after it shipped.
+    image: ${SENSORIUM_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.12.1.2964}
     restart: unless-stopped
     mem_limit: ${SENSORIUM_CLICKHOUSE_MEMORY:-1g}
     environment:
