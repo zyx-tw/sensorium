@@ -11,6 +11,7 @@ import {
   queryMetrics,
   queryTraceSpans,
   searchLogs,
+  serviceHealth,
   storageStats,
   topSources,
   type Pool,
@@ -174,7 +175,8 @@ export function registerTools(server: McpServer, pool: Pool): void {
     {
       title: "Error summary",
       description:
-        "Counts ERROR/FATAL logs and error-status spans for a project over a recent time window, with the top repeated log messages.",
+        "Counts ERROR/FATAL logs and error-status spans for a project over a recent time window, with the top repeated " +
+        "log messages and when each was first and last seen in the window.",
       annotations: READ_ONLY,
       outputSchema: OUTPUT,
       inputSchema: z.object({
@@ -183,6 +185,26 @@ export function registerTools(server: McpServer, pool: Pool): void {
             }),
     },
     async ({ project, windowMinutes }) => result(await errorSummary(pool, { project, windowMinutes })),
+  );
+
+  server.registerTool(
+    "service_health",
+    {
+      title: "Service health",
+      description:
+        "Per service and route, from the inbound request spans in a recent time window: requests, errors, and exact " +
+        "p50/p95/p99/max latency in milliseconds, computed over every span. Busiest routes first.",
+      annotations: READ_ONLY,
+      outputSchema: OUTPUT,
+      inputSchema: z.object({
+        project: z.string(),
+        windowMinutes: z.number().int().positive().max(7 * 24 * 60).default(60),
+        service: z.string().optional().describe("exact service.name; omit for every service"),
+        limit: z.number().int().positive().max(1000).default(30).describe("max routes returned"),
+      }),
+    },
+    async ({ project, windowMinutes, service, limit }) =>
+      result(await serviceHealth(pool, { project, windowMinutes, service, limit })),
   );
 
   server.registerTool(
@@ -218,9 +240,10 @@ export function registerTools(server: McpServer, pool: Pool): void {
         "Reads OTLP metrics for a project within a time window. Without metricName: catalogs every metric " +
         "seen in the window (kind, point count, first/last seen, last value) — start here to discover what a " +
         "producer reports. With metricName: whole-window min/max/avg/count plus raw points, newest first, up " +
-        "to limit (summary ignores limit). A metric with several series (e.g. hostmetrics' per-cpu/per-state " +
-        "points) interleaves them — the labels live in each point's attributes, so group client-side for " +
-        "per-series numbers. A histogram or summary is stored as its sum under the metric name plus <name>.count, .min, .max and .quantile. " +
+        "to limit (summary ignores limit). A metric with several series (e.g. per-host or per-cpu points) " +
+        "interleaves them: each point carries its attributes and resource (host.name, service.name), so group " +
+        "client-side for per-series numbers. A histogram or summary is stored as its sum under the metric name plus " +
+        "<name>.count, .min, .max, .quantile, and .bucket (cumulative count per `le` bound, ending at +Inf). " +
         "With metricName and step (seconds, a multiple of 300): buckets per series (count, avg, min, max, last), newest first, up to limit " +
         "per series; use it for long windows, since raw points are kept for days and 5-minute rollups for months. For a cumulative " +
         "counter, compare `last` between buckets.",

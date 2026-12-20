@@ -455,7 +455,8 @@ export interface ErrorSummary {
   windowMinutes: number;
   errorLogCount: number;
   errorSpanCount: number;
-  topMessages: Array<{ body: string; count: number }>;
+  /** The most repeated ERROR/FATAL log bodies, with when each first and last appeared in the window. */
+  topMessages: Array<{ body: string; count: number; firstSeen: Date; lastSeen: Date }>;
 }
 
 export async function errorSummary(
@@ -480,8 +481,8 @@ export async function errorSummary(
        and not ${OUTBOUND_SPAN_SQL}`,
       [params.project, since],
     ),
-    pool.query<{ body: string; count: string }>(
-      `select body, count(*) from logs
+    pool.query<{ body: string; count: string; first_seen: Date; last_seen: Date }>(
+      `select body, count(*), min(ts) as first_seen, max(ts) as last_seen from logs
        where project = $1 and ts >= $2 and upper(severity) in ('ERROR', 'FATAL') and body is not null
        group by body order by count(*) desc limit 5`,
       [params.project, since],
@@ -492,7 +493,84 @@ export async function errorSummary(
     windowMinutes: params.windowMinutes,
     errorLogCount: Number(logCountRes.rows[0]?.count ?? 0),
     errorSpanCount: Number(spanCountRes.rows[0]?.count ?? 0),
-    topMessages: topRes.rows.map((r) => ({ body: r.body, count: Number(r.count) })),
+    topMessages: topRes.rows.map((r) => ({
+      body: r.body,
+      count: Number(r.count),
+      firstSeen: r.first_seen,
+      lastSeen: r.last_seen,
+    })),
+  };
+}
+
+export interface RouteHealth {
+  /** The producer's service.name, null when it sent none. */
+  service: string | null;
+  /** http.route, else the span name without its HTTP method. */
+  route: string;
+  requests: number;
+  /** Same rule as error_summary's errorSpanCount. */
+  errors: number;
+  /** Exact percentiles of the span duration, in milliseconds. */
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  maxMs: number;
+}
+
+export interface ServiceHealth {
+  project: string;
+  windowMinutes: number;
+  /** Busiest routes first, up to the limit. */
+  routes: RouteHealth[];
+}
+
+/** Request count, errors and exact latency percentiles per service and route, from inbound spans. */
+export async function serviceHealth(
+  pool: Pool,
+  params: { project: string; windowMinutes: number; service?: string; limit?: number },
+): Promise<ServiceHealth> {
+  const since = new Date(Date.now() - params.windowMinutes * 60_000);
+  const limit = Math.min(params.limit ?? 30, 1000);
+  const { rows } = await pool.query<{
+    service: string | null;
+    route: string;
+    requests: string;
+    errors: string;
+    p50: number;
+    p95: number;
+    p99: number;
+    max: number;
+  }>(
+    `select resource ->> 'service.name' as service, ${routeFromSpanSql("spans")} as route,
+            count(*) as requests,
+            count(*) filter (where status_code = 'error' or http_status_code >= 400) as errors,
+            percentile_cont(0.5) within group (order by duration_ms) as p50,
+            percentile_cont(0.95) within group (order by duration_ms) as p95,
+            percentile_cont(0.99) within group (order by duration_ms) as p99,
+            max(duration_ms) as max
+       from spans
+      where project = $1 and start_ts >= $2
+        and ($3::text is null or resource ->> 'service.name' = $3)
+        and not ${OUTBOUND_SPAN_SQL}
+        and ${INBOUND_SPAN_SQL}
+      group by 1, 2
+      order by requests desc, route asc
+      limit $4`,
+    [params.project, since, params.service ?? null, limit],
+  );
+  return {
+    project: params.project,
+    windowMinutes: params.windowMinutes,
+    routes: rows.map((r) => ({
+      service: r.service,
+      route: r.route,
+      requests: Number(r.requests),
+      errors: Number(r.errors),
+      p50Ms: r.p50,
+      p95Ms: r.p95,
+      p99Ms: r.p99,
+      maxMs: r.max,
+    })),
   };
 }
 
@@ -945,6 +1023,8 @@ export interface MetricPoint {
   kind: MetricPointRow["kind"];
   value: number;
   attributes: Record<string, unknown>;
+  /** The producer's resource (host.name, service.name): it tells apart series from different hosts. */
+  resource: Record<string, unknown>;
 }
 
 export interface MetricSeriesResult {
@@ -977,8 +1057,14 @@ export async function queryMetrics(pool: Pool, params: QueryMetricsParams): Prom
        from metric_points where ${where}`,
       values,
     ),
-    pool.query<{ ts: Date; kind: MetricPointRow["kind"]; value: number; attributes: Record<string, unknown> | null }>(
-      `select ts, kind, value, attributes from metric_points
+    pool.query<{
+      ts: Date;
+      kind: MetricPointRow["kind"];
+      value: number;
+      attributes: Record<string, unknown> | null;
+      resource: Record<string, unknown> | null;
+    }>(
+      `select ts, kind, value, attributes, resource from metric_points
        where ${where} order by ts desc limit $${values.length + 1}`,
       [...values, limit],
     ),
@@ -993,7 +1079,13 @@ export async function queryMetrics(pool: Pool, params: QueryMetricsParams): Prom
       max: summary.max,
       avg: summary.avg,
     },
-    points: pointsRes.rows.map((r) => ({ ts: r.ts, kind: r.kind, value: r.value, attributes: r.attributes ?? {} })),
+    points: pointsRes.rows.map((r) => ({
+      ts: r.ts,
+      kind: r.kind,
+      value: r.value,
+      attributes: r.attributes ?? {},
+      resource: r.resource ?? {},
+    })),
   };
 }
 

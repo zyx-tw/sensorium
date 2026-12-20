@@ -87,7 +87,8 @@ Without Docker, [deploy/](deploy/) has systemd units for a checkout with Bun and
 |------|---------|
 | `list_projects` | the projects and their last activity |
 | `query_logs`, `query_traces`, `list_traces` | logs, spans and whole traces, with filters |
-| `error_summary` | error log and error span counts, with the top messages |
+| `error_summary` | error log and error span counts, with the top messages and when each was first and last seen |
+| `service_health` | requests, errors and exact p50, p95, p99 latency per service and route |
 | `top_sources` | the busiest clients, countries and routes |
 | `query_metrics` | metric points by name, or buckets per series with `step` |
 | `search` | a text search across logs and spans |
@@ -144,7 +145,7 @@ flowchart LR
 
 - Ingest accepts OTLP/HTTP with `application/json` or `application/x-protobuf`, plain or `Content-Encoding: gzip`. Other types get a 415.
 - A database error answers 503 with `Retry-After`, and more than `SENSORIUM_INGEST_MAX_IN_FLIGHT` (32) exports at once answer 429, so exporters retry. Only a body that can never be stored answers 400.
-- Histogram, exponential histogram and summary points store their `sum` under the metric name, plus `<name>.count` (and `.min`, `.max`, `.quantile` when sent). Buckets are not stored, so percentiles come only from a summary's quantiles.
+- Histogram, exponential histogram and summary points store their `sum` under the metric name, plus `<name>.count` (and `.min`, `.max`, `.quantile` when sent). Buckets are stored as `<name>.bucket`, a cumulative count per `le` bound ending at `+Inf`.
 - A log's severity is the short name of its `severityNumber` (`ERROR`, `WARN`, ...) when set, else its `severityText`. A missing timestamp falls back to the observed time, then the receive time.
 - A body is capped at `SENSORIUM_INGEST_MAX_BODY_BYTES` (64 MiB), also after gzip decompression; larger bodies get a 413.
 - `search` uses `ILIKE`, not full-text search.

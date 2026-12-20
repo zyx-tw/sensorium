@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildSpanTree,
+  cumulativeBuckets,
   isErrorSpan,
   isInboundSpan,
   isOutboundSpan,
@@ -434,5 +435,29 @@ describe("timestamps, severity and distributions", () => {
     expect(by["s.count:{}"]!.value).toBe(3);
     expect(by['s.quantile:{"quantile":0.5}']!.value).toBe(3);
     expect(rows).toHaveLength(9);
+  });
+});
+
+describe("cumulativeBuckets", () => {
+  test("explicit buckets add up, ending at +Inf", () => {
+    expect(cumulativeBuckets({ bucketCounts: ["2", 5, "3"], explicitBounds: [0.1, 0.5] })).toEqual([
+      { le: 0.1, count: 2 },
+      { le: 0.5, count: 7 },
+      { le: "+Inf", count: 10 },
+    ]);
+  });
+
+  test("exponential buckets count zero and negative values below the first positive bound", () => {
+    expect(
+      cumulativeBuckets({ scale: 0, zeroCount: 1, negative: { bucketCounts: [1] }, positive: { offset: 0, bucketCounts: [1, 2] } }),
+    ).toEqual([
+      { le: 2, count: 3 },
+      { le: 4, count: 5 },
+      { le: "+Inf", count: 5 },
+    ]);
+  });
+
+  test("a point without buckets gives none", () => {
+    expect(cumulativeBuckets({ count: 3, sum: 1 })).toEqual([]);
   });
 });

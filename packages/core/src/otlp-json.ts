@@ -114,6 +114,14 @@ export interface OtlpHistogramDataPoint {
   min?: number;
   max?: number;
   attributes?: OtlpKeyValue[];
+  /** Explicit histogram: one count per bucket, and the upper bounds between them (one fewer). */
+  bucketCounts?: Array<string | number>;
+  explicitBounds?: number[];
+  /** Exponential histogram: bucket i of a range covers (base^(offset+i), base^(offset+i+1)], base = 2^(2^-scale). */
+  scale?: number;
+  zeroCount?: string | number;
+  positive?: { offset?: number; bucketCounts?: Array<string | number> };
+  negative?: { offset?: number; bucketCounts?: Array<string | number> };
 }
 
 export interface OtlpSummaryDataPoint {
