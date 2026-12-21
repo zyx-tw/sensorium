@@ -56,6 +56,9 @@ async function signIn(call: ReturnType<typeof oauthFor>["call"], clientId: strin
     expect(upstream).toStartWith(`${ORIGIN}/oauth/consent?t=`);
     const page = await call(new URL(upstream).pathname + new URL(upstream).search);
     expect(await page.text()).toContain("Allow");
+    // The Allow button redirects on to the issuer and, with a sign-in there already, back to the client.
+    const formAction = /form-action ([^;]+)/.exec(page.headers.get("content-security-policy") ?? "")?.[1].split(" ");
+    expect(formAction).toEqual(["'self'", new URL(ISSUER).origin, new URL(redirect).origin]);
     const t = new URL(upstream).searchParams.get("t")!;
     const approved = await call("/oauth/approve", { method: "POST", headers: { origin: ORIGIN, cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t, allow: "yes" }).toString() });
     expect(approved.status).toBe(303);
