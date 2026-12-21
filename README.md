@@ -135,7 +135,7 @@ An instance with history moves without a gap. Postgres stays the source of truth
 
 1. Set `COMPOSE_PROFILES`, `CLICKHOUSE_PASSWORD`, `CLICKHOUSE_URL` and `SENSORIUM_WRITE=both`, then run `docker compose up -d`. Note the time: new rows now go to both stores.
 2. Copy the history: `docker compose run --rm migrate backfill --before <that time> --rollups`. A run can be repeated.
-3. Compare: `docker compose run --rm migrate compare --days 8` prints rows per day and signal in both stores, and exits 2 on any difference.
+3. Compare: `docker compose run --rm migrate compare --days 8` prints rows per day and signal in both stores, and exits 2 on any difference. When ingest logged a failed ClickHouse write, copy that window again with `backfill --from <start> --before <end>`; only rows inside it are replaced.
 4. Set `SENSORIUM_READ=clickhouse` and run `docker compose up -d`.
 5. Once nothing reads the Postgres telemetry tables directly, set `SENSORIUM_WRITE=clickhouse`.
 
