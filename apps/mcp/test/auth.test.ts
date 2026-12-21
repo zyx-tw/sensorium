@@ -159,6 +159,42 @@ describe("mcp auth", () => {
   });
 });
 
+describe("whoami", () => {
+  const call = (authorization: string) =>
+    app.fetch(
+      new Request("http://x/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "whoami", arguments: {} } }),
+      }),
+    );
+  test("names the static token or the signed-in account", async () => {
+    const plain = (await (await call("Bearer static-secret")).json()) as { result: { structuredContent: { result: unknown } } };
+    expect(plain.result.structuredContent.result).toEqual({ kind: "static", sees: "every project" });
+    const signed = (await (await call(`Bearer ${await token({ ...reader, preferred_username: "alice" })}`)).json()) as { result: { structuredContent: { result: unknown } } };
+    expect(signed.result.structuredContent.result).toMatchObject({ kind: "account", subject: "u1", username: "alice", client: "sensorium-mcp" });
+  });
+  test("knows the account on the 2026-07-28 path too", async () => {
+    const meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/clientInfo": { name: "t", version: "1" } };
+    const res = await app.fetch(
+      new Request("http://x/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${await token({ ...reader, preferred_username: "bob" })}`,
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-method": "tools/call",
+          "mcp-name": "whoami",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "whoami", arguments: {}, _meta: meta } }),
+      }),
+    );
+    const body = (await res.json()) as { result: { structuredContent: { result: unknown } } };
+    expect(body.result.structuredContent.result).toMatchObject({ kind: "account", username: "bob" });
+  });
+});
+
 describe("mcpAuthConfigFromEnv", () => {
   test("needs at least one way in", () => {
     expect(() => mcpAuthConfigFromEnv({})).toThrow();

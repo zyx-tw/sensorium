@@ -1,6 +1,7 @@
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { buildSpanTree } from "@sensorium/core";
 import type { Reader } from "@sensorium/db";
+import type { McpCaller } from "./auth.js";
 import { z } from "zod";
 
 /**
@@ -27,7 +28,24 @@ function result(data: unknown, limit?: number): CallToolResult & { structuredCon
 }
 
 /** Registers the read-only observability tools. All reads are cross-project: every authenticated reader sees every project. */
-export function registerTools(server: McpServer, reader: Reader): void {
+export function registerTools(server: McpServer, reader: Reader, caller: McpCaller = { kind: "static" }): void {
+  server.registerTool(
+    "whoami",
+    {
+      title: "Who am I",
+      description:
+        "Shows who this connection reads as: the shared static token, or a signed-in account with its user name and the client it signed in through. Every reader sees every project.",
+      annotations: READ_ONLY,
+      outputSchema: OUTPUT,
+    },
+    async () =>
+      result(
+        caller.kind === "static"
+          ? { kind: "static", sees: "every project" }
+          : { kind: "account", subject: caller.subject, username: caller.username ?? null, client: caller.clientId, sees: "every project" },
+      ),
+  );
+
   server.registerTool(
     "list_projects",
     {

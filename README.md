@@ -108,6 +108,8 @@ Set these in `.env`. [.env.example](.env.example) documents each one.
 | `POSTGRES_PASSWORD` | the bundled Postgres password | required |
 | `SENSORIUM_MCP_TOKEN` | a static bearer token that agents send to `/mcp` | this or the OIDC issuer |
 | `SENSORIUM_MCP_OIDC_ISSUER`, `SENSORIUM_MCP_RESOURCE`, `SENSORIUM_MCP_OIDC_CLIENT_IDS`, `SENSORIUM_MCP_OIDC_ROLE` | accept OAuth access tokens from this issuer for this `/mcp` URL, from these clients, only with this realm role (required; `*` for any realm user); serves the protected resource metadata | unset |
+| `SENSORIUM_MCP_OAUTH_SECRET` | with the OIDC issuer: serve this server's own OAuth authorization server at `/oauth/*` in front of the issuer, so MCP clients sign in with a client ID metadata document or dynamic registration; the protected resource metadata then names this server. At least 32 characters. The issuer's client must allow `<origin>/oauth/callback` | unset |
+| `SENSORIUM_MCP_OAUTH_TRUSTED_REDIRECTS` | comma-separated redirects of the preset client (the first of `SENSORIUM_MCP_OIDC_CLIENT_IDS`) that skip the consent page | unset |
 | `SENSORIUM_VERSION` | the image tag that compose runs | `latest` |
 | `SENSORIUM_BIND` | the address of the two ports | `127.0.0.1` |
 | `SENSORIUM_INGEST_PORT`, `SENSORIUM_MCP_PORT` | the published ports | `8787`, `8788` |
@@ -186,8 +188,8 @@ Facts for coding agents and LLM tools. The rules for changing the code are in [A
 - **Install**: `docker compose up -d` with `compose.yaml` and `.env` from this repo
 - **Run**: `docker compose up -d`
 - **Verify**: `docker compose run --rm ingest register-project test`, send one OTLP log, then call `query_logs` for `test`
-- **Config**: `POSTGRES_PASSWORD`, `SENSORIUM_MCP_TOKEN`, `SENSORIUM_MCP_OIDC_*`, `SENSORIUM_MCP_RESOURCE`, `SENSORIUM_VERSION`, `SENSORIUM_BIND`, `SENSORIUM_INGEST_PORT`, `SENSORIUM_MCP_PORT`, `SENSORIUM_RETENTION_*`, `DATABASE_URL`
-- **Secrets**: `SENSORIUM_MCP_TOKEN` and the database password in `.env`. Registration prints each ingest token once.
+- **Config**: `POSTGRES_PASSWORD`, `SENSORIUM_MCP_TOKEN`, `SENSORIUM_MCP_OIDC_*`, `SENSORIUM_MCP_OAUTH_*`, `SENSORIUM_MCP_RESOURCE`, `SENSORIUM_VERSION`, `SENSORIUM_BIND`, `SENSORIUM_INGEST_PORT`, `SENSORIUM_MCP_PORT`, `SENSORIUM_RETENTION_*`, `DATABASE_URL`
+- **Secrets**: `SENSORIUM_MCP_TOKEN`, `SENSORIUM_MCP_OAUTH_SECRET` and the database password in `.env`. Registration prints each ingest token once.
 - **Limits**: no gRPC, no per-project rate limits. Reads cross projects for every MCP token holder.
 
 ## Development

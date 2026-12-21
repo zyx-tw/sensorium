@@ -23,10 +23,15 @@ export interface McpAuthConfig {
     clientIds: string[];
     /** A role the caller must hold in `realm_access.roles` (Keycloak), when set. */
     role?: string;
+    /**
+     * This server's own authorization server in front of the issuer (oauth.ts), when
+     * SENSORIUM_MCP_OAUTH_SECRET is set: the metadata names it instead of the issuer.
+     */
+    facade?: { secret: string; trustedRedirects: string[] };
   };
 }
 
-export type McpCaller = { kind: "static" } | { kind: "oidc"; subject: string; clientId: string; scopes: string[] };
+export type McpCaller = { kind: "static" } | { kind: "oidc"; subject: string; clientId: string; scopes: string[]; username?: string };
 
 export class McpAuthError extends Error {
   constructor(
@@ -68,9 +73,14 @@ export function mcpAuthConfigFromEnv(env: Record<string, string | undefined> = p
   if (!role) {
     throw new Error('SENSORIUM_MCP_OIDC_ISSUER needs SENSORIUM_MCP_OIDC_ROLE, the realm role a caller must hold ("*" for any realm user)');
   }
+  const secret = env.SENSORIUM_MCP_OAUTH_SECRET?.trim();
+  if (secret && secret.length < 32) {
+    throw new Error("SENSORIUM_MCP_OAUTH_SECRET must be at least 32 characters, such as the output of `openssl rand -base64 32`");
+  }
+  const facade = secret ? { secret, trustedRedirects: list(env.SENSORIUM_MCP_OAUTH_TRUSTED_REDIRECTS) } : undefined;
   return {
     staticToken,
-    oidc: { issuer, resource, clientIds, role: role === "*" ? undefined : role },
+    oidc: { issuer, resource, clientIds, role: role === "*" ? undefined : role, facade },
   };
 }
 
@@ -157,6 +167,7 @@ export function createMcpAuth(config: McpAuthConfig, keySet?: KeySet) {
       kind: "oidc",
       subject: claims.sub,
       clientId: claims.azp,
+      username: typeof claims.preferred_username === "string" ? claims.preferred_username : undefined,
       scopes: String(claims.scope ?? "")
         .split(" ")
         .filter(Boolean),
@@ -186,7 +197,7 @@ export function createMcpAuth(config: McpAuthConfig, keySet?: KeySet) {
     return Response.json(
       {
         resource: oidc.resource,
-        authorization_servers: [oidc.issuer],
+        authorization_servers: [oidc.facade ? new URL(oidc.resource).origin : oidc.issuer],
         bearer_methods_supported: ["header"],
         scopes_supported: ["openid", "offline_access"],
         resource_name: "sensorium",

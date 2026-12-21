@@ -1,13 +1,18 @@
 import { createMcpHandler, isLegacyRequest, McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import { postgresReader, type Pool, type Reader } from "@sensorium/db";
-import { createMcpAuth, McpAuthError, type McpAuthConfig } from "./auth.js";
+import { createMcpAuth, McpAuthError, type McpAuthConfig, type McpCaller } from "./auth.js";
+import { createOAuth } from "./oauth.js";
 import { registerTools } from "./tools.js";
 
-export const SERVER_INFO = { name: "sensorium-mcp", version: "0.0.0" };
+export const SERVER_INFO = { name: "sensorium-mcp", title: "sensorium", version: "0.0.0" };
 
-function buildServer(reader: Reader): McpServer {
-  const server = new McpServer(SERVER_INFO);
-  registerTools(server, reader);
+const INSTRUCTIONS = `sensorium stores the logs, traces and metrics that services send over OTLP, and these tools read them. Every tool only reads; every reader sees every project.
+
+Start with whoami or list_projects. error_summary and service_health show what is failing now; query_logs, search, list_traces and query_traces narrow to the rows; query_metrics reads numbers over time.`;
+
+function buildServer(reader: Reader, caller: McpCaller): McpServer {
+  const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
+  registerTools(server, reader, caller);
   return server;
 }
 
@@ -22,7 +27,19 @@ export function createMcpApp(
   reader: Reader = postgresReader(pool),
 ) {
   const gate = "authenticate" in auth ? auth : createMcpAuth(auth);
-  const handler = createMcpHandler(() => buildServer(reader), {
+  const oidc = "authenticate" in auth ? undefined : auth.oidc;
+  const oauth =
+    oidc?.facade &&
+    createOAuth({
+      issuer: oidc.issuer,
+      resource: oidc.resource,
+      upstreamClient: oidc.clientIds[0]!,
+      secret: oidc.facade.secret,
+      trustedRedirects: oidc.facade.trustedRedirects,
+    });
+  // The caller of each request, for whoami. The SDK hands the factory the request it serves.
+  const callers = new WeakMap<Request, McpCaller>();
+  const handler = createMcpHandler((ctx) => buildServer(reader, (ctx.requestInfo && callers.get(ctx.requestInfo)) ?? { kind: "static" }), {
     legacy: "reject",
     onerror: (err) => console.error("mcp:", err.message),
   });
@@ -32,11 +49,11 @@ export function createMcpApp(
    * legacy path answers over SSE, which breaks callers that parse the body
    * as JSON (the hum band, deploy/smoke.sh).
    */
-  async function legacy(req: Request, parsedBody: unknown): Promise<Response> {
+  async function legacy(req: Request, parsedBody: unknown, caller: McpCaller): Promise<Response> {
     if (req.method !== "POST") {
       return Response.json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null }, { status: 405 });
     }
-    const server = buildServer(reader);
+    const server = buildServer(reader, caller);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     try {
@@ -63,12 +80,18 @@ export function createMcpApp(
     const metadata = gate.metadataResponse(req, url);
     if (metadata) return metadata;
 
+    if (oauth) {
+      const answer = await oauth.handle(req, url);
+      if (answer) return answer;
+    }
+
     if (url.pathname !== "/mcp") {
       return Response.json({ error: "not found" }, { status: 404 });
     }
 
+    let caller: McpCaller;
     try {
-      await gate.authenticate(req);
+      caller = await gate.authenticate(req);
     } catch (err) {
       if (err instanceof McpAuthError) return gate.refusal(err);
       throw err;
@@ -81,7 +104,8 @@ export function createMcpApp(
         return Response.json({ jsonrpc: "2.0", error: { code: -32700, message: "Parse error" }, id: null }, { status: 400 });
       }
     }
-    if (await isLegacyRequest(req, parsedBody)) return legacy(req, parsedBody);
+    if (await isLegacyRequest(req, parsedBody)) return legacy(req, parsedBody, caller);
+    callers.set(req, caller);
     return handler.fetch(req, { parsedBody });
   }
 
