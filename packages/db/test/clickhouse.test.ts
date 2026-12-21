@@ -138,7 +138,11 @@ describe.skipIf(!DATABASE_URL || !CLICKHOUSE_URL)("ClickHouse migrations, dual w
     const buckets = await reader.queryMetricBuckets({ project, metricName: "cpu", since: today, stepSeconds: 86_400 });
     expect(buckets.reduce((n, s) => n + s.buckets.reduce((m, b) => m + b.count, 0), 0)).toBe(40);
     const stats = await reader.storageStats();
-    expect(stats.tables.find((t) => t.table === "spans")!.bytes).toBeGreaterThan(0);
+    const spanStats = stats.tables.find((t) => t.table === "spans")!;
+    expect(spanStats.bytes).toBeGreaterThan(0);
+    // The day range comes from the parts' min_time and max_time; min_date is 1970 for these tables.
+    expect(spanStats.newestDay).toBe(today.toISOString().slice(0, 10));
+    expect(spanStats.oldestDay! <= spanStats.newestDay!).toBe(true);
   });
 
   test("backfill copies Postgres rollups for a day with no raw samples left", async () => {

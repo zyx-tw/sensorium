@@ -586,11 +586,15 @@ export async function chAgentUsage(ch: ClickHouse, params: AgentUsageParams): Pr
 
 const TABLES = ["metric_samples", "metric_rollups", "spans", "logs"] as const;
 
-/** Sizes and day ranges from system.parts; ClickHouse has no default partition and needs no days ahead. */
+/**
+ * Sizes and day ranges from system.parts; ClickHouse has no default partition and needs no days ahead.
+ * Tables are partitioned by toDate of a DateTime64, so parts carry min_time and max_time; min_date stays 1970.
+ * An empty part, left by a delete, has a min_time of 1970 and is skipped.
+ */
 export async function chStorageStats(ch: ClickHouse, pool: Pool): Promise<StorageStats> {
   const parts = await ch.query<{ table: string; bytes: number; partitions: number; oldest: string; newest: string }>(
     `select table, sum(bytes_on_disk) as bytes, uniqExact(partition) as partitions,
-            toString(min(min_date)) as oldest, toString(max(max_date)) as newest
+            toString(toDate(minIf(min_time, rows > 0))) as oldest, toString(toDate(maxIf(max_time, rows > 0))) as newest
        from system.parts
       where database = currentDatabase() and active
       group by table`,
