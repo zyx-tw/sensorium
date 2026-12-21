@@ -13,8 +13,9 @@ const pool = getPool({
   connectionTimeoutMillis: 5_000,
 });
 const store = storeConfigFromEnv();
-// The same 15-second limit on ClickHouse, and a readonly session there too.
-const ch = store.clickhouseUrl ? new ClickHouse(store.clickhouseUrl, { timeoutMs: 15_000, readonly: true }) : null;
+// The same 15-second limit on ClickHouse, a readonly session there too, and at most as many
+// queries at once as the Postgres pool has connections (10), so a burst of tool calls queues.
+const ch = store.clickhouseUrl ? new ClickHouse(store.clickhouseUrl, { timeoutMs: 15_000, readonly: true, maxConcurrent: 10 }) : null;
 const app = createMcpApp(pool, auth, createReader(pool, ch, store.read));
 
 Bun.serve({ port, fetch: app.fetch });
