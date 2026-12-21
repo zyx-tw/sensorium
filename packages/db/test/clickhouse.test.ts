@@ -35,6 +35,62 @@ describe("store config", () => {
   });
 });
 
+describe("ClickHouse client concurrency", () => {
+  // A stand-in server that answers after a pause and counts the requests in flight.
+  function slowServer(delayMs: number) {
+    const seen = { now: 0, peak: 0, delayMs };
+    const server = Bun.serve({
+      port: 0,
+      fetch: async () => {
+        seen.peak = Math.max(seen.peak, ++seen.now);
+        await Bun.sleep(seen.delayMs);
+        seen.now--;
+        return new Response('{"x":1}\n');
+      },
+    });
+    return { server, seen };
+  }
+
+  test("maxConcurrent queues a burst instead of starting it all at once", async () => {
+    const { server, seen } = slowServer(20);
+    try {
+      const ch = new ClickHouse(`http://u:p@127.0.0.1:${server.port}/db`, { maxConcurrent: 3 });
+      const rows = await Promise.all(Array.from({ length: 30 }, () => ch.query<{ x: number }>("select 1 as x")));
+      expect(rows.every((r) => r[0]?.x === 1)).toBe(true);
+      expect(seen.peak).toBe(3);
+    } finally {
+      void server.stop(true);
+    }
+  });
+
+  test("time spent waiting for a slot counts against the timeout", async () => {
+    const { server, seen } = slowServer(400);
+    try {
+      const ch = new ClickHouse(`http://u:p@127.0.0.1:${server.port}/db`, { maxConcurrent: 1, timeoutMs: 250 });
+      const t0 = Date.now();
+      const results = await Promise.allSettled([ch.query("select 1"), ch.query("select 2")]);
+      expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+      expect(Date.now() - t0).toBeLessThan(1_000);
+      // Both timeouts give their slot back, so the same client still runs the next query.
+      seen.delayMs = 10;
+      expect(await ch.query<{ x: number }>("select 1")).toEqual([{ x: 1 }]);
+    } finally {
+      void server.stop(true);
+    }
+  });
+
+  test("without maxConcurrent every request starts at once", async () => {
+    const { server, seen } = slowServer(50);
+    try {
+      const ch = new ClickHouse(`http://u:p@127.0.0.1:${server.port}/db`);
+      await Promise.all(Array.from({ length: 8 }, () => ch.query("select 1")));
+      expect(seen.peak).toBe(8);
+    } finally {
+      void server.stop(true);
+    }
+  });
+});
+
 describe.skipIf(!DATABASE_URL || !CLICKHOUSE_URL)("ClickHouse migrations, dual write and backfill (integration)", () => {
   let pool: Pool;
   let ch: ClickHouse;

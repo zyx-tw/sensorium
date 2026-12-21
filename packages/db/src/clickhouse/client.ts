@@ -11,6 +11,46 @@ export interface ClickHouseOptions {
   timeoutMs?: number;
   /** Refuse every write in the session (readonly=2 still lets a query carry its own settings). */
   readonly?: boolean;
+  /**
+   * Requests in flight at once; the rest wait their turn. A Postgres pool holds 10
+   * connections, so a burst of tool calls queues there; without a cap the same burst
+   * starts every query in ClickHouse at once and can pass its memory limit.
+   */
+  maxConcurrent?: number;
+}
+
+/** Lets `limit` callers run at once and queues the rest in arrival order. */
+class Gate {
+  private active = 0;
+  private readonly waiting: (() => void)[] = [];
+
+  constructor(private readonly limit: number) {}
+
+  /** Resolves with a release function once a slot is free, or rejects when the signal aborts first. */
+  acquire(signal: AbortSignal): Promise<() => void> {
+    const release = () => {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.active--;
+    };
+    if (this.active < this.limit) {
+      this.active++;
+      return Promise.resolve(release);
+    }
+    return new Promise((resolve, reject) => {
+      const go = () => {
+        signal.removeEventListener("abort", stop);
+        resolve(release);
+      };
+      const stop = () => {
+        const i = this.waiting.indexOf(go);
+        if (i >= 0) this.waiting.splice(i, 1);
+        reject(signal.reason);
+      };
+      this.waiting.push(go);
+      signal.addEventListener("abort", stop, { once: true });
+    });
+  }
 }
 
 function formatParam(value: ChParam): string {
@@ -56,6 +96,7 @@ export class ClickHouse {
   private readonly headers: Record<string, string>;
   private readonly timeoutMs: number;
   private readonly fixed: Record<string, string | number>;
+  private readonly gate: Gate | null;
 
   constructor(url: string, options: ClickHouseOptions = {}) {
     const u = new URL(url);
@@ -71,6 +112,7 @@ export class ClickHouse {
     this.base = u.toString();
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.fixed = options.readonly ? { readonly: 2, max_execution_time: Math.ceil(this.timeoutMs / 1000) } : {};
+    this.gate = options.maxConcurrent ? new Gate(options.maxConcurrent) : null;
   }
 
   private async request(sql: string, body: string | undefined, settings: Record<string, string | number>): Promise<string> {
@@ -78,15 +120,17 @@ export class ClickHouse {
     for (const [k, v] of Object.entries({ ...settings, ...this.fixed })) qs.set(k, String(v));
     // The statement goes in the body unless the body carries rows, as an INSERT does.
     if (body !== undefined) qs.set("query", sql);
-    const res = await fetch(`${this.base}?${qs}`, {
-      method: "POST",
-      headers: this.headers,
-      body: body ?? sql,
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
-    const text = await res.text();
-    if (!res.ok) throw new ClickHouseError(res.status, text);
-    return text;
+    // The time spent waiting for a slot counts against the same timeout.
+    const signal = AbortSignal.timeout(this.timeoutMs);
+    const release = this.gate ? await this.gate.acquire(signal) : null;
+    try {
+      const res = await fetch(`${this.base}?${qs}`, { method: "POST", headers: this.headers, body: body ?? sql, signal });
+      const text = await res.text();
+      if (!res.ok) throw new ClickHouseError(res.status, text);
+      return text;
+    } finally {
+      release?.();
+    }
   }
 
   private static settings(params: Record<string, ChParam>): Record<string, string | number> {
