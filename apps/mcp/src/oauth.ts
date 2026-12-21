@@ -90,8 +90,21 @@ const hosted = new Set([
 
 /** A loopback redirect (RFC 8252 7.3): plain http on this machine with a port. */
 function loopbackRedirect(value: string): boolean {
-  const port = value.match(/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})(?:[/?][^#]*)?$/)?.[1];
-  return !!port && Number(port) >= 1 && Number(port) <= 65535 && URL.canParse(value);
+  const match = value.match(/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?(?:[/?][^#]*)?$/);
+  if (!match || !URL.canParse(value)) return false;
+  return match[1] === undefined || (Number(match[1]) >= 1 && Number(match[1]) <= 65535);
+}
+
+/**
+ * Whether redirect matches a registered one. A loopback redirect matches on everything but the
+ * port, which a native client picks when it starts (RFC 8252 section 7.3).
+ */
+function sameRedirect(registered: string, redirect: string): boolean {
+  if (registered === redirect) return true;
+  if (!loopbackRedirect(registered) || !loopbackRedirect(redirect)) return false;
+  const a = new URL(registered);
+  const b = new URL(redirect);
+  return a.hostname === b.hostname && a.pathname === b.pathname && a.search === b.search;
 }
 
 /**
@@ -219,7 +232,7 @@ export function createOAuth(config: OAuthConfig) {
   /** Whether redirect is one this client may use. */
   function clientRedirect(client: Client, redirect: string): boolean {
     if (client.id === config.upstreamClient) return trusted.includes(redirect) || allowedRedirect(redirect);
-    if (!client.redirects.includes(redirect)) return false;
+    if (!client.redirects.some((registered) => sameRedirect(registered, redirect))) return false;
     if (allowedRedirect(redirect)) return true;
     // A metadata document vouches for a callback on its own site, over https.
     return !!client.sameSite && redirect.startsWith("https://") && URL.canParse(redirect) && new URL(redirect).origin === client.sameSite;

@@ -109,6 +109,16 @@ describe("oauth facade", () => {
     expect(sent.get("client_id")).toBe("sensorium-mcp");
   });
 
+  test("a metadata document's loopback callback matches on any port, as native clients pick one", async () => {
+    const { call } = oauthFor({ client_id: CIMD, client_name: "Native", redirect_uris: ["http://localhost/callback", "http://127.0.0.1/callback"] });
+    const redirect = "http://localhost:52811/callback";
+    const { code } = await signIn(call, CIMD, redirect);
+    expect((await call("/oauth/token", tokenRequest(CIMD, code, redirect))).status).toBe(200);
+    for (const other of ["http://localhost:52811/elsewhere", "http://127.0.0.1:52811/callback?x=1", "https://localhost:52811/callback"]) {
+      expect((await call(`/oauth/authorize?${authorizeQuery(CIMD, other)}`)).status).toBe(400);
+    }
+  });
+
   test("a metadata document that names another id, or a callback on another site, is refused", async () => {
     const wrongId = oauthFor({ client_id: "https://evil.example.net/x", redirect_uris: ["https://client.example.org/callback"] });
     expect((await wrongId.call(`/oauth/authorize?${authorizeQuery(CIMD, "https://client.example.org/callback")}`)).status).toBe(400);
