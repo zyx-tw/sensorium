@@ -443,7 +443,9 @@ export function createOAuth(config: OAuthConfig) {
       headers: {
         ...noStore,
         "content-type": "text/html; charset=utf-8",
-        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        // Browsers apply form-action to every redirect the Allow button starts: on to the issuer, and, when
+        // the person is already signed in there, straight back through the callback to the client.
+        "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${new URL(upstreamIssuer).origin} ${where.origin}; frame-ancestors 'none'; base-uri 'none'`,
         "x-frame-options": "DENY",
       },
     });
