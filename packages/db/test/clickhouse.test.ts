@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { LogRow, MetricPointRow, SpanRow } from "@sensorium/core";
 import { Pool } from "pg";
-import { backfillDay, backfillRollupDay, backfillSeries, compareDays, SIGNALS } from "../src/clickhouse/backfill.js";
+import { backfillDay, backfillRollupDay, backfillSeries, ceilToBucket, compareDays, floorToBucket, SIGNALS } from "../src/clickhouse/backfill.js";
 import { ClickHouse, ClickHouseError } from "../src/clickhouse/client.js";
 import { runClickHouseMigrations, splitStatements } from "../src/clickhouse/migrate.js";
+import { chInsertLogs } from "../src/clickhouse/write.js";
 import { insertMetricPoints } from "../src/metrics.js";
 import { runMigrations } from "../src/migrate.js";
 import { createProject, insertLogs, insertSpans } from "../src/queries.js";
@@ -200,6 +201,30 @@ describe.skipIf(!DATABASE_URL || !CLICKHOUSE_URL)("ClickHouse migrations, dual w
     expect(spanStats.newestDay).toBe(today.toISOString().slice(0, 10));
     expect(spanStats.oldestDay! <= spanStats.newestDay!).toBe(true);
   });
+
+  test("backfill with a start copies only a window ClickHouse missed, and leaves the rest alone", async () => {
+    const now = Date.now();
+    const today = utcDay(new Date(now));
+    // The rows of the test above, 10 to 50 minutes old: lose the 5-minute buckets around 20 to 35 minutes ago.
+    const from = new Date(Math.max(today.getTime(), floorToBucket(new Date(now - 35 * 60_000)).getTime()));
+    const before = ceilToBucket(new Date(now - 20 * 60_000));
+    const range = { from, to: before };
+    for (const [t, col] of [["metric_samples", "ts"], ["metric_rollups", "bucket"], ["spans", "start_ts"], ["logs", "ts"]] as const) {
+      await ch.exec(`alter table ${t} delete where ${col} >= {from:DateTime64(3)} and ${col} < {to:DateTime64(3)}`, range, { mutations_sync: 2 });
+    }
+    // A row only ClickHouse has, outside the window: a repair must not touch it.
+    await chInsertLogs(ch, [{ project, ts: new Date(now), severity: "INFO", body: "only in clickhouse", traceId: null, spanId: null, resource: {}, attributes: {} }]);
+    const lost = await compareDays(ch, pool, [today], new Date(now + 1), project);
+    expect(lost.some((r) => r.clickhouse < r.postgres)).toBe(today.getTime() < before.getTime());
+
+    for (const signal of SIGNALS) await backfillDay(ch, pool, signal, today, before, from);
+
+    const counts = await compareDays(ch, pool, [today], new Date(now + 1), project);
+    for (const r of counts) expect({ signal: r.signal, n: r.clickhouse }).toEqual({ signal: r.signal, n: r.postgres + (r.signal === "logs" ? 1 : 0) });
+    const reader = clickhouseReader(pool, ch);
+    const buckets = await reader.queryMetricBuckets({ project, metricName: "cpu", since: today, stepSeconds: 86_400 });
+    expect(buckets.reduce((n, s) => n + s.buckets.reduce((m, b) => m + b.count, 0), 0)).toBe(40);
+  }, 60_000);
 
   test("backfill copies Postgres rollups for a day with no raw samples left", async () => {
     // A day long past metric retention: only its 5-minute rollups are left in Postgres.

@@ -5,7 +5,7 @@ import { closePool, getPool } from "./client.js";
 import { runMigrations } from "./migrate.js";
 import { createProject } from "./queries.js";
 import { retentionConfigFromEnv, runRetention, utcDay } from "./retention.js";
-import { backfillDay, backfillRollupDay, backfillSeries, ceilToBucket, compareDays, pgDays, SIGNALS, type Signal } from "./clickhouse/backfill.js";
+import { backfillDay, backfillRollupDay, backfillSeries, ceilToBucket, compareDays, floorToBucket, pgDays, SIGNALS, type Signal } from "./clickhouse/backfill.js";
 import { ClickHouse } from "./clickhouse/client.js";
 import { runClickHouseMigrations } from "./clickhouse/migrate.js";
 
@@ -13,8 +13,9 @@ const USAGE = `usage: cli.ts <command>
   migrate                         Postgres, and ClickHouse when CLICKHOUSE_URL is set
   register-project <name>
   retention
-  backfill --before <ISO time> [--signals metrics,spans,logs] [--rollups]
-                                  copy history before the time dual-write started into ClickHouse
+  backfill --before <ISO time> [--from <ISO time>] [--signals metrics,spans,logs] [--rollups]
+                                  copy history before the time dual-write started into ClickHouse;
+                                  with --from, copy only that window again (rows ClickHouse missed)
   compare [--days N]              rows per day and signal in Postgres and ClickHouse`;
 
 function flag(args: string[], name: string): string | undefined {
@@ -76,16 +77,21 @@ async function main() {
       const raw = flag(args, "--before");
       if (!raw || Number.isNaN(Date.parse(raw))) throw new Error(`backfill needs --before <ISO time>\n${USAGE}`);
       const before = ceilToBucket(new Date(raw));
+      const rawFrom = flag(args, "--from");
+      if (rawFrom !== undefined && Number.isNaN(Date.parse(rawFrom))) throw new Error(`--from needs an ISO time\n${USAGE}`);
+      const from = rawFrom === undefined ? undefined : floorToBucket(new Date(rawFrom));
+      if (from && from >= before) throw new Error("--from must be before --before");
+      if (from && args.includes("--rollups")) throw new Error("--rollups copies whole days; leave out --from");
       const signals = (flag(args, "--signals") ?? SIGNALS.join(",")).split(",") as Signal[];
       const ch = clickhouse();
-      console.log(`backfill before ${before.toISOString()}: ${signals.join(", ")}`);
+      console.log(`backfill ${from ? `from ${from.toISOString()} ` : ""}before ${before.toISOString()}: ${signals.join(", ")}`);
       if (signals.includes("metrics")) console.log(`metric_series: ${await backfillSeries(ch, pool)} rows`);
       for (const signal of signals) {
         if (!SIGNALS.includes(signal)) throw new Error(`unknown signal ${signal}`);
         for (const day of await pgDays(pool, signal)) {
-          if (day >= before) continue;
+          if (day >= before || (from && utcDay(day, 1) <= from)) continue;
           const t0 = Date.now();
-          const n = await backfillDay(ch, pool, signal, day, before);
+          const n = await backfillDay(ch, pool, signal, day, before, from);
           console.log(`${signal} ${day.toISOString().slice(0, 10)}: ${n} rows in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
         }
       }

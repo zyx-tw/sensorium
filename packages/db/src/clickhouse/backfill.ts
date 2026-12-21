@@ -22,6 +22,10 @@ export function ceilToBucket(d: Date): Date {
   return new Date(Math.ceil(d.getTime() / BUCKET_MS) * BUCKET_MS);
 }
 
+export function floorToBucket(d: Date): Date {
+  return new Date(Math.floor(d.getTime() / BUCKET_MS) * BUCKET_MS);
+}
+
 const dayString = (day: Date) => day.toISOString().slice(0, 10);
 
 const PG_TABLE: Record<Signal, PartitionedTable> = { metrics: "metric_samples", spans: "spans", logs: "logs" };
@@ -92,11 +96,13 @@ export async function backfillSeries(ch: ClickHouse, pool: Pool): Promise<number
 }
 
 /** Copies one UTC day of one signal, the part before `before`. Returns the rows copied. */
-export async function backfillDay(ch: ClickHouse, pool: Pool, signal: Signal, day: Date, before: Date): Promise<number> {
-  const from = utcDay(day);
+export async function backfillDay(ch: ClickHouse, pool: Pool, signal: Signal, day: Date, before: Date, after?: Date): Promise<number> {
+  // `after` narrows the copy to part of the day, such as a window whose ClickHouse writes failed.
+  // Give it on a 5-minute bucket, since the rollups of the window are deleted and rebuilt with it.
+  const from = new Date(Math.max(utcDay(day).getTime(), after?.getTime() ?? 0));
   const to = new Date(Math.min(utcDay(day, 1).getTime(), before.getTime()));
   if (to <= from) return 0;
-  const table = partitionName(from, PG_TABLE[signal]);
+  const table = partitionName(utcDay(day), PG_TABLE[signal]);
   if (!(await pgPartitionExists(pool, table))) return 0;
   const range = { from, to };
   const time = CH_TIME[signal];
