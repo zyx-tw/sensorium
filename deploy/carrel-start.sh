@@ -6,6 +6,7 @@
 set -eu
 
 version=$(cat VERSION)
+release=$(pwd)
 # The release carries the stack's compose.yaml, so the repo is its source.
 # compose.override.yaml stays the machine's own.
 if [ -f compose.yaml ]; then
@@ -26,6 +27,6 @@ for try in 1 2 3; do
   [ "$try" = 3 ] && exit 1
   sleep 2
 done
-docker compose up -d --wait ingest mcp retention
+sh "$release/rollout.sh"
 systemd-notify --ready
 exec docker compose logs -f --since 1s ingest mcp

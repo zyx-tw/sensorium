@@ -14,6 +14,11 @@ Exits 1 when a batch that got a 200 is missing or partial in a store in use, whe
 stored twice, or when the two stores of SENSORIUM_WRITE=both disagree. It also prints how many
 batches failed their first try: ingest is not listening for a moment during a restart, and a
 producer that never retries loses those.
+
+ONESHOT=1 sends as Proxmox does: a new connection for each batch, a 5 second timeout, no
+retry. Every batch must then get a 200, which takes the `front` service of compose.yaml.
+
+VERSIONS="a b" restarts with deploy/rollout.sh, changing between those image tags.
 """
 import collections, http.client, json, os, subprocess, sys, threading, time
 from urllib.parse import urlparse
@@ -21,14 +26,18 @@ from urllib.parse import urlparse
 RESTARTS = int(sys.argv[1]) if len(sys.argv) > 1 else 10
 WORKERS = int(os.environ.get("WORKERS", "16"))
 ROWS = 5
-RETRY = os.environ.get("RETRY", "1") != "0"
+ONESHOT = os.environ.get("ONESHOT") == "1"
+RETRY = not ONESHOT and os.environ.get("RETRY", "1") != "0"
+TIMEOUT = 5 if ONESHOT else 20
+ROLLOUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../deploy/rollout.sh")
+VERSIONS = os.environ.get("VERSIONS", "").split()
 URL = urlparse(os.environ.get("INGEST_URL", "http://127.0.0.1:8787"))
 HEADERS = {"content-type": "application/json", "authorization": "Bearer " + os.environ["TOKEN"]}
 RUN = f"r{int(time.time())}"
 
 stop = threading.Event()
 lock = threading.Lock()
-acked, first_failed, causes = set(), set(), collections.Counter()
+acked, first_failed, causes, waits = set(), set(), collections.Counter(), []
 
 
 def body(signal, key):
@@ -54,18 +63,20 @@ def worker(w):
         tries = 0
         while True:
             tries += 1
+            t0 = time.time()
             try:
-                conn = conn or http.client.HTTPConnection(URL.hostname, URL.port, timeout=20)
+                conn = conn or http.client.HTTPConnection(URL.hostname, URL.port, timeout=TIMEOUT)
                 conn.request("POST", f"/v1/{signal}", payload, HEADERS)
                 res = conn.getresponse()
                 res.read()
                 status = str(res.status)
-                if res.getheader("connection", "").lower() == "close":
+                if res.getheader("connection", "").lower() == "close" or ONESHOT:
                     conn.close()
                     conn = None
             except Exception as e:
                 status, conn = type(e).__name__, None
             with lock:
+                waits.append(time.time() - t0)
                 if status == "200":
                     acked.add((signal, key))
                     break
@@ -102,9 +113,13 @@ for t in threads:
 time.sleep(2)
 took = []
 try:
-    for _ in range(RESTARTS):
+    for i in range(RESTARTS):
         t0 = time.time()
-        subprocess.run(["docker", "compose", "up", "-d", "--no-deps", "--force-recreate", "--wait", "ingest"], check=True, capture_output=True, stdin=subprocess.DEVNULL)
+        if VERSIONS:
+            cmd, env = ["sh", ROLLOUT], {"SENSORIUM_VERSION": VERSIONS[i % len(VERSIONS)]}
+        else:
+            cmd, env = "docker compose up -d --no-deps --force-recreate --wait ingest".split(), {}
+        subprocess.run(cmd, check=True, capture_output=True, stdin=subprocess.DEVNULL, env={**os.environ, **env})
         took.append(time.time() - t0)
         time.sleep(1)
 finally:
@@ -114,7 +129,9 @@ finally:
 
 mode = sql("ingest", "printenv", "SENSORIUM_WRITE").strip() or "postgres"
 print(f"write={mode} retry={RETRY} restarts={RESTARTS} slowest={max(took):.1f}s got 200={len(acked)} first try failed={len(first_failed)} {dict(causes)}")
-bad = 0
+waits.sort()
+print(f"  send time: p50={waits[len(waits) // 2]:.2f}s p99={waits[int(len(waits) * 0.99)]:.2f}s max={waits[-1]:.2f}s")
+bad = len(first_failed) if ONESHOT else 0
 stores = {s: stored(s) for s in {"both": ["postgres", "clickhouse"]}.get(mode, [mode])}
 for store, rows in stores.items():
     missing = sum(rows.get(k, 0) == 0 for k in acked)

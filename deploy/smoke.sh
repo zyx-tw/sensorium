@@ -21,3 +21,10 @@ docker compose up -d
 MCP_TOKEN=ci-mcp-token sh scripts/smoke.sh
 docker compose exec -T clickhouse clickhouse-client --user sensorium --password ci-clickhouse -d sensorium \
   -q "select count() from logs" | grep -qv '^0$' || { echo "smoke: no log reached ClickHouse" >&2; exit 1; }
+
+# Behind the front, 2 deploys lose nothing from a producer that never retries.
+sed -i -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=clickhouse,front/' -e 's/^SENSORIUM_INGEST_PORT=.*/SENSORIUM_INGEST_PORT=0/' .env
+docker compose up -d --wait ingest mcp retention
+docker compose up -d front
+token=$(docker compose run --rm -T ingest register-project restart | sed -n 's/.*: \(sk_[0-9a-f]*\)$/\1/p')
+TOKEN=$token ONESHOT=1 VERSIONS=ci python3 scripts/restart-test.py 2
