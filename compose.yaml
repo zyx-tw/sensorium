@@ -104,7 +104,7 @@ services:
       <<: *database
       PORT: "8787"
     ports:
-      - "${SENSORIUM_BIND:-127.0.0.1}:${SENSORIUM_INGEST_PORT:-8787}:8787"
+      - "${SENSORIUM_INGEST_BIND:-${SENSORIUM_BIND:-127.0.0.1}}:${SENSORIUM_INGEST_PORT:-8787}:8787"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8787/ready"]
       interval: 10s
@@ -137,6 +137,20 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  # Only with the profile `front`. Holds the public ingest port while a deploy replaces the
+  # ingest container: an export that arrives then waits here and goes to the new one, so a
+  # producer that never retries loses nothing. Set SENSORIUM_INGEST_PORT=0 with it (README).
+  front:
+    profiles: [front]
+    image: ${SENSORIUM_FRONT_IMAGE:-caddy:2.11.9-alpine}
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "${SENSORIUM_BIND:-127.0.0.1}:${SENSORIUM_FRONT_PORT:-8787}:8787"
+    configs:
+      - source: front
+        target: /etc/caddy/Caddyfile
 
   # Rolls up metrics, creates partitions ahead and expires old rows, now and every hour.
   retention:
@@ -193,3 +207,27 @@ configs:
           </default>
         </profiles>
       </clickhouse>
+  front:
+    content: |
+      {
+        admin off
+        auto_https off
+        persist_config off
+      }
+      :8787 {
+        reverse_proxy ingest:8787 {
+          # Try again until the new container listens. A POST may go out twice only when the
+          # connection broke before an answer, and a stopping ingest answers what it took.
+          lb_try_duration 20s
+          lb_try_interval 50ms
+          lb_retry_match {
+            method GET POST
+          }
+          # A body must be held whole to be sent again; a larger one passes through once.
+          request_buffers 16MiB
+          transport http {
+            dial_timeout 500ms
+            keepalive off
+          }
+        }
+      }

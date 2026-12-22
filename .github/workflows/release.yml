@@ -23,6 +23,7 @@ jobs:
       target: land
       tenant: compose
       app: sensorium
+      files: deploy/carrel-start.sh deploy/rollout.sh compose.yaml
 
   semver:
     if: startsWith(github.ref, 'refs/tags/v')

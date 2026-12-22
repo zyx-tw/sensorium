@@ -121,6 +121,7 @@ Set these in `.env`. [.env.example](.env.example) documents each one.
 | `SENSORIUM_WRITE` | where metrics, spans and logs go: `postgres`, `both` or `clickhouse` | `postgres` |
 | `SENSORIUM_READ` | where the MCP tools read them: `postgres` or `clickhouse` | `postgres` |
 | `SENSORIUM_CLICKHOUSE_MEMORY` | the ClickHouse container's memory cap | `1g` |
+| `SENSORIUM_FRONT_PORT` | the public ingest port with the `front` profile (see [Deploy without a gap](#deploy-without-a-gap)) | `8787` |
 | `DATABASE_URL`, `PORT`, `MCP_PORT` | a run from source only | |
 
 Size the metric window against real traffic. In Postgres each point takes about 90 bytes on disk; in ClickHouse a few bytes. Each distinct series is stored once.
@@ -142,6 +143,16 @@ An instance with history moves without a gap. Postgres stays the source of truth
 5. Once nothing reads the Postgres telemetry tables directly, set `SENSORIUM_WRITE=clickhouse`.
 
 To go back before step 5, set `SENSORIUM_READ=postgres`: Postgres has every row. After step 5, Postgres misses what arrived since. The old tables stay until you drop them, and retention keeps expiring their days. Back up ClickHouse with `BACKUP DATABASE sensorium TO File('/var/lib/clickhouse/backups/<name>')` from `clickhouse-client`.
+
+### Deploy without a gap
+
+While Compose replaces the ingest container, nothing listens on its port for a few seconds. An OpenTelemetry exporter sends again; a producer that never retries, such as Proxmox, loses those samples. The `front` profile closes the gap: a small Caddy holds the public port and passes exports on.
+
+1. In `.env`, add `front` to `COMPOSE_PROFILES` and set `SENSORIUM_INGEST_PORT=0`, so ingest leaves port 8787 to the front.
+2. Run `docker compose up -d`. This one time the port moves, with a short gap.
+3. From then on, change `SENSORIUM_VERSION`, run `docker compose pull`, then `sh deploy/rollout.sh` in the stack's directory. It starts the new ingest, waits until it is healthy and only then stops the old one.
+
+A plain `docker compose up -d` still works: exports wait in the front for up to 20 seconds.
 
 ## How it works
 

@@ -121,6 +121,7 @@ sensorium.example.com {
 | `SENSORIUM_WRITE` | metric、span、log 寫到哪裡：`postgres`、`both` 或 `clickhouse` | `postgres` |
 | `SENSORIUM_READ` | MCP 工具從哪裡讀：`postgres` 或 `clickhouse` | `postgres` |
 | `SENSORIUM_CLICKHOUSE_MEMORY` | ClickHouse 容器的記憶體上限 | `1g` |
+| `SENSORIUM_FRONT_PORT` | 開 `front` profile 時，對外收資料的 port | `8787` |
 | `DATABASE_URL`、`PORT`、`MCP_PORT` | 只有從原始碼執行時需要 | |
 
 依實際流量估算 metric 的保留天數。每個資料點在 Postgres 約佔 90 bytes，在 ClickHouse 只要幾 bytes。每個不同的 series 只存一次。
@@ -142,6 +143,10 @@ ClickHouse 跑在同一個 Compose 檔，記憶體上限是 `SENSORIUM_CLICKHOUS
 5. 沒有程式直接讀 Postgres 的遙測表之後，設定 `SENSORIUM_WRITE=clickhouse`。
 
 第 5 步之前要退回，設定 `SENSORIUM_READ=postgres` 即可。第 5 步之後，Postgres 會缺少之後收到的資料。舊表會留到你刪除為止。
+
+### 部署時不漏資料
+
+Compose 換 ingest 容器時，有幾秒沒有程式在收資料。OpenTelemetry 的 exporter 會重送；Proxmox 這類不重送的來源就會掉資料。`front` profile 用一個小 Caddy 守住對外的 port：在 `COMPOSE_PROFILES` 加上 `front`，設定 `SENSORIUM_INGEST_PORT=0`，執行一次 `docker compose up -d`。之後升版改用 `sh deploy/rollout.sh`，新容器健康後才停舊的。
 
 ## 運作方式
 
