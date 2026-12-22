@@ -1,6 +1,7 @@
 import { ClickHouse, createWriter, getPool, storeConfigFromEnv } from "@sensorium/db";
 import { parseMetricDrop } from "./metric-drop.js";
 import { createIngestApp, ingestOptionsFromEnv } from "./server.js";
+import { drain } from "./shutdown.js";
 
 const port = Number(process.env.PORT ?? 8787);
 // A database that hangs (recovery, a full disk, a paused host) must still answer the
@@ -18,6 +19,18 @@ const app = createIngestApp(pool, {
 });
 
 // A gzip body is checked against the cap again after decompression (server.ts).
-Bun.serve({ port, fetch: app.fetch, maxRequestBodySize: limits.maxBodyBytes });
+const server = Bun.serve({ port, fetch: app.fetch, maxRequestBodySize: limits.maxBodyBytes });
 
 console.log(`sensorium ingest listening on :${port} (writes to ${store.write})`);
+
+let stopping = false;
+async function shutdown(signal: string): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  console.log(`sensorium ingest got ${signal}, finishing ${server.pendingRequests} exports`);
+  const left = await drain(server);
+  if (left > 0) console.error(`ingest: stopped with ${left} exports unfinished`);
+  process.exit(left > 0 ? 1 : 0);
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));

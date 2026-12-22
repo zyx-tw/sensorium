@@ -25,7 +25,7 @@ bun run typecheck && bun run lint && bun run test
 sh scripts/smoke.sh
 ```
 
-`packages/db` runs its integration tests only when you set `DATABASE_URL`. The smoke script registers a project, sends a log and reads it back over MCP.
+`packages/db` runs its integration tests only when you set `DATABASE_URL`. The smoke script registers a project, sends a log and reads it back over MCP. After a change to how ingest stops or writes, run `scripts/restart-test.py` against a Compose stack with ClickHouse: it recreates ingest 10 times under load and fails on a lost, doubled or one-sided batch.
 
 ## Deploy
 
