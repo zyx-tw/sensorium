@@ -112,7 +112,8 @@ services:
       retries: 5
       start_period: 30s
       start_interval: 1s
-    stop_grace_period: 3s
+    # Longer than the drain in apps/ingest/src/shutdown.ts. A stop normally takes well under a second.
+    stop_grace_period: 30s
     depends_on:
       migrate:
         condition: service_completed_successfully
